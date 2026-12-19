@@ -1,0 +1,148 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { config } from '../config.js';
+import { pool } from '../db/pool.js';
+import { requireAuth } from '../middleware/auth.js';
+import {
+  ensureSessionAndGetQr,
+  getConnectionStatus,
+  type WhatsAppProvider,
+} from '../services/whatsappGateway.js';
+import { encryptSecret, sanitizePhone } from '../utils/crypto.js';
+
+const updateStoreSchema = z.object({
+  name: z.string().min(2).max(140).optional(),
+  niche: z.string().min(2).max(40).optional(),
+  logoUrl: z.string().max(1000).nullable().optional(),
+  primaryColor: z.string().max(20).optional(),
+  address: z.string().max(500).nullable().optional(),
+  businessHours: z.string().max(160).nullable().optional(),
+  instagramUrl: z.string().max(300).nullable().optional(),
+  deliveryFee: z
+    .object({
+      type: z.enum(['fixed', 'neighborhood']),
+      amount: z.number().min(0).optional(),
+      default_amount: z.number().min(0).optional(),
+      fees: z.record(z.string(), z.number().min(0)).optional(),
+    })
+    .optional(),
+  pixProvider: z.enum(['mock', 'mercadopago', 'asaas']).optional(),
+  pixApiKey: z.string().max(500).optional(),
+  whatsappProvider: z.enum(['waha', 'evolution']).optional(),
+  aiEnabled: z.boolean().optional(),
+  ownerPhone: z.string().min(10).max(25).optional(),
+});
+
+export async function storeRoutes(app: FastifyInstance): Promise<void> {
+  /** Lista pública dos 12 templates de nicho */
+  app.get('/api/niches', async (_req, reply) => {
+    const res = await pool.query(
+      `SELECT niche, display_name, icon, variation_hint FROM niche_templates ORDER BY display_name ASC`,
+    );
+    return reply.send({ niches: res.rows });
+  });
+
+  /** Dados da loja autenticada (nunca expõe pix_api_key em texto puro) */
+  app.get('/api/store', { preHandler: requireAuth }, async (req, reply) => {
+    const res = await pool.query(
+      `SELECT id, slug, name, niche, logo_url, primary_color, address, business_hours,
+              instagram_url, delivery_fee, pix_provider,
+              (pix_api_key_enc IS NOT NULL) AS pix_key_configured,
+              whatsapp_provider, evolution_instance, ai_enabled, owner_phone, created_at, updated_at
+       FROM stores
+       WHERE id = $1
+       LIMIT 1`,
+      [req.auth!.storeId],
+    );
+    if (!res.rows.length) {
+      return reply.code(404).send({ error: 'not_found', message: 'Loja não encontrada.' });
+    }
+    return reply.send({ store: res.rows[0] });
+  });
+
+  /** Atualiza configurações da loja do lojista autenticado */
+  app.put('/api/store', { preHandler: requireAuth }, async (req, reply) => {
+    const parsed = updateStoreSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'validation_error', details: parsed.error.flatten() });
+    }
+    const d = parsed.data;
+    const fields: string[] = [];
+    const values: unknown[] = [];
+    let i = 1;
+
+    const add = (col: string, val: unknown) => {
+      fields.push(`${col} = $${i++}`);
+      values.push(val);
+    };
+
+    if (d.name !== undefined) add('name', d.name.trim());
+    if (d.niche !== undefined) add('niche', d.niche);
+    if (d.logoUrl !== undefined) add('logo_url', d.logoUrl);
+    if (d.primaryColor !== undefined) add('primary_color', d.primaryColor);
+    if (d.address !== undefined) add('address', d.address);
+    if (d.businessHours !== undefined) add('business_hours', d.businessHours);
+    if (d.instagramUrl !== undefined) add('instagram_url', d.instagramUrl);
+    if (d.deliveryFee !== undefined) add('delivery_fee', JSON.stringify(d.deliveryFee));
+    if (d.pixProvider !== undefined) add('pix_provider', d.pixProvider);
+    if (d.pixApiKey && d.pixApiKey.trim()) add('pix_api_key_enc', encryptSecret(d.pixApiKey.trim()));
+    if (d.whatsappProvider !== undefined) add('whatsapp_provider', d.whatsappProvider);
+    if (d.aiEnabled !== undefined) add('ai_enabled', d.aiEnabled);
+    if (d.ownerPhone !== undefined) add('owner_phone', sanitizePhone(d.ownerPhone));
+
+    if (!fields.length) {
+      return reply.code(400).send({ error: 'empty_update', message: 'Nenhum campo para atualizar.' });
+    }
+
+    fields.push(`updated_at = NOW()`);
+    values.push(req.auth!.storeId);
+
+    const res = await pool.query(
+      `UPDATE stores SET ${fields.join(', ')} WHERE id = $${i}
+       RETURNING id, slug, name, niche, logo_url, primary_color, address, business_hours,
+                 instagram_url, delivery_fee, pix_provider,
+                 (pix_api_key_enc IS NOT NULL) AS pix_key_configured,
+                 whatsapp_provider, evolution_instance, ai_enabled, owner_phone, updated_at`,
+      values,
+    );
+
+    return reply.send({ store: res.rows[0] });
+  });
+
+  /** Gera QR Code para conectar o WhatsApp da loja (WAHA ou Evolution) */
+  app.post('/api/store/whatsapp/qr', { preHandler: requireAuth }, async (req, reply) => {
+    const res = await pool.query(
+      `SELECT slug, evolution_instance, whatsapp_provider FROM stores WHERE id = $1 LIMIT 1`,
+      [req.auth!.storeId],
+    );
+    if (!res.rows.length) {
+      return reply.code(404).send({ error: 'not_found', message: 'Loja não encontrada.' });
+    }
+
+    const row = res.rows[0];
+    const provider = (row.whatsapp_provider || config.whatsappProvider) as WhatsAppProvider;
+    const instanceName = row.evolution_instance || `loja_${String(row.slug).replace(/-/g, '_')}`;
+    const webhookUrl = config.webhookSecret
+      ? `${config.publicAppUrl}/api/webhooks/whatsapp?secret=${encodeURIComponent(config.webhookSecret)}`
+      : `${config.publicAppUrl}/api/webhooks/whatsapp`;
+
+    const qr = await ensureSessionAndGetQr(provider, instanceName, webhookUrl);
+    return reply.send({ provider, instance: instanceName, ...qr });
+  });
+
+  /** Consulta o status em tempo real da conexão WhatsApp da loja */
+  app.get('/api/store/whatsapp/status', { preHandler: requireAuth }, async (req, reply) => {
+    const res = await pool.query(
+      `SELECT slug, evolution_instance, whatsapp_provider FROM stores WHERE id = $1 LIMIT 1`,
+      [req.auth!.storeId],
+    );
+    if (!res.rows.length) {
+      return reply.code(404).send({ error: 'not_found', message: 'Loja não encontrada.' });
+    }
+    const row = res.rows[0];
+    const provider = (row.whatsapp_provider || config.whatsappProvider) as WhatsAppProvider;
+    const instanceName = row.evolution_instance || `loja_${String(row.slug).replace(/-/g, '_')}`;
+    const status = await getConnectionStatus(provider, instanceName);
+    return reply.send({ provider, instance: instanceName, ...status });
+  });
+}

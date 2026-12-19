@@ -1,0 +1,122 @@
+# ==============================================================================
+# Kairós Vendedor Digital & Mini-Loja no WhatsApp — Stack Isolada (VPS)
+# ==============================================================================
+# - Rede 100% isolada (kairos-vendedor-net): não mistura com CRM, Assistente,
+#   Igreja nem Kairós Serviços.
+# - Portas apenas em 127.0.0.1 (expostas via Caddy já existente no host):
+#     Backend API : 127.0.0.1:3251
+#     Frontend    : 127.0.0.1:3252
+# - WhatsApp Gateway:
+#     Por padrão conecta no WAHA já rodando na VPS (economiza RAM).
+#     Se quiser subir Evolution API dedicada, rode:
+#       docker compose --profile evolution up -d
+# ==============================================================================
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: kairos-vendedor-pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-kairos_vendedor}
+      POSTGRES_USER: ${POSTGRES_USER:-vendedor}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no .env}
+    volumes:
+      - kairos_vendedor_pgdata:/var/lib/postgresql/data
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-vendedor} -d ${POSTGRES_DB:-kairos_vendedor}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kairos-vendedor-net
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: kairos-vendedor-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3251
+      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-vendedor}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-kairos_vendedor}}
+      JWT_SECRET: ${JWT_SECRET:?Defina JWT_SECRET no .env}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Defina ENCRYPTION_KEY (32 bytes hex) no .env}
+      PUBLIC_APP_URL: ${PUBLIC_APP_URL:-https://vendas.kairostecnologia.cloud}
+      # OpenRouter (LLM com Visão, Áudio e Function Calling)
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?Defina OPENROUTER_API_KEY no .env}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-google/gemini-2.5-flash-lite}
+      OPENROUTER_FALLBACK_MODEL: ${OPENROUTER_FALLBACK_MODEL:-google/gemini-2.0-flash-001}
+      # WhatsApp Gateway (waha | evolution)
+      WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-waha}
+      WAHA_API_URL: ${WAHA_API_URL:-http://host.docker.internal:8083}
+      WAHA_API_KEY: ${WAHA_API_KEY:-}
+      EVOLUTION_API_URL: ${EVOLUTION_API_URL:-http://evolution:8080}
+      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:-}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:?Defina WEBHOOK_SECRET no .env}
+      # Pix padrão (mercadopago | asaas | mock)
+      PIX_PROVIDER: ${PIX_PROVIDER:-mock}
+      PIX_WEBHOOK_SECRET: ${PIX_WEBHOOK_SECRET:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:3251:3251"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3251/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kairos-vendedor-net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-https://vendas.kairostecnologia.cloud/api}
+    container_name: kairos-vendedor-web
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      NODE_ENV: production
+      PORT: 3252
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-https://vendas.kairostecnologia.cloud/api}
+    ports:
+      - "127.0.0.1:3252:3252"
+    networks:
+      - kairos-vendedor-net
+
+  # Opcional: Evolution API dedicada (só sobe com `--profile evolution`)
+  evolution:
+    image: atendai/evolution-api:v2.2.3
+    container_name: kairos-vendedor-evolution
+    profiles: ["evolution"]
+    restart: unless-stopped
+    environment:
+      SERVER_URL: ${EVOLUTION_PUBLIC_URL:-http://127.0.0.1:3253}
+      AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY:-change_me_evolution_key}
+      DATABASE_ENABLED: "false"
+      CACHE_REDIS_ENABLED: "false"
+      WEBHOOK_GLOBAL_ENABLED: "true"
+      WEBHOOK_GLOBAL_URL: http://backend:3251/api/webhooks/whatsapp
+    ports:
+      - "127.0.0.1:3253:8080"
+    volumes:
+      - kairos_vendedor_evolution_instances:/evolution/instances
+    networks:
+      - kairos-vendedor-net
+
+volumes:
+  kairos_vendedor_pgdata:
+  kairos_vendedor_evolution_instances:
+
+networks:
+  kairos-vendedor-net:
+    driver: bridge

@@ -1,0 +1,63 @@
+import Fastify from 'fastify';
+import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
+import rateLimit from '@fastify/rate-limit';
+import { config } from './config.js';
+import { checkDbHealth, pool } from './db/pool.js';
+import { startReservationExpiryCron } from './jobs/reservationExpiryCron.js';
+import { authRoutes } from './routes/auth.js';
+import { orderRoutes } from './routes/orders.js';
+import { productRoutes } from './routes/products.js';
+import { publicCatalogRoutes } from './routes/publicCatalog.js';
+import { storeRoutes } from './routes/stores.js';
+import { webhookRoutes } from './routes/webhooks.js';
+
+export async function buildServer() {
+  const app = Fastify({ logger: config.nodeEnv !== 'test' });
+
+  await app.register(helmet, { contentSecurityPolicy: false });
+  await app.register(cors, { origin: true, credentials: true });
+  await app.register(rateLimit, { max: 120, timeWindow: '1 minute' });
+
+  app.get('/health', async (_req, reply) => {
+    const dbOk = await checkDbHealth();
+    return reply.code(dbOk ? 200 : 503).send({
+      status: dbOk ? 'ok' : 'degraded',
+      service: 'kairos-vendedor-api',
+      db: dbOk,
+      whatsappProvider: config.whatsappProvider,
+      pixProvider: config.pixProvider,
+    });
+  });
+
+  await app.register(authRoutes);
+  await app.register(storeRoutes);
+  await app.register(productRoutes);
+  await app.register(orderRoutes);
+  await app.register(publicCatalogRoutes);
+  await app.register(webhookRoutes);
+
+  return app;
+}
+
+async function start() {
+  const app = await buildServer();
+  const cron = startReservationExpiryCron(60_000);
+
+  const shutdown = async () => {
+    cron.stop();
+    await app.close();
+    await pool.end();
+    process.exit(0);
+  };
+  process.on('SIGINT', () => void shutdown());
+  process.on('SIGTERM', () => void shutdown());
+
+  await app.listen({ port: config.port, host: '0.0.0.0' });
+  console.log(`[kairos-vendedor-api] rodando na porta ${config.port}`);
+}
+
+const isDirectRun = process.argv[1]?.includes('server.');
+if (isDirectRun) {
+  void start();
+}

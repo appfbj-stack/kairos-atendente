@@ -1,0 +1,401 @@
+import { config } from '../config.js';
+import { pool } from '../db/pool.js';
+import { decryptSecret } from '../utils/crypto.js';
+import { createDynamicPix, type PixProviderName } from './pixProvider.js';
+import {
+  createReservation,
+  formatDeliveryFeeText,
+  searchProducts,
+  type DeliveryFeeConfig,
+  type ReservationItemInput,
+} from './stockService.js';
+import {
+  sendText,
+  type IncomingWhatsAppMessage,
+  type WhatsAppProvider,
+} from './whatsappGateway.js';
+
+interface StoredMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  at: string;
+}
+
+interface PendingDebounce {
+  timer: NodeJS.Timeout;
+  merged: IncomingWhatsAppMessage;
+  texts: string[];
+}
+
+const MAX_CONTEXT_MESSAGES = 10;
+const debounceMap = new Map<string, PendingDebounce>();
+
+const AI_TOOLS = [
+  {
+    type: 'function',
+    function: {
+      name: 'search_products',
+      description: 'Busca produtos ativos da loja com preço, variações e estoque real.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Nome, modelo ou palavra-chave do produto' },
+          variation: { type: 'string', description: 'Variação opcional (ex: tamanho 41, 100ml, 10kg)' },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'create_reservation',
+      description: 'Valida estoque real, calcula total + frete e trava o estoque por 15 minutos.',
+      parameters: {
+        type: 'object',
+        properties: {
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                productId: { type: 'string' },
+                variation: { type: 'string' },
+                quantity: { type: 'number' },
+              },
+              required: ['productId', 'quantity'],
+            },
+          },
+          delivery_type: { type: 'string', enum: ['retirada', 'entrega'] },
+          address: { type: 'string', description: 'Endereço completo (obrigatório quando entrega)' },
+        },
+        required: ['items', 'delivery_type'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'generate_pix',
+      description: 'Gera o código Pix Copia e Cola para um pedido reservado.',
+      parameters: {
+        type: 'object',
+        properties: {
+          order_id: { type: 'string', description: 'UUID do pedido retornado por create_reservation' },
+        },
+        required: ['order_id'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'pause_ai',
+      description: 'Pausa a IA nesta conversa e notifica o lojista quando o cliente pedir atendimento humano ou relatar problema.',
+      parameters: {
+        type: 'object',
+        properties: {
+          reason: { type: 'string', description: 'Motivo resumido para avisar o lojista' },
+        },
+        required: ['reason'],
+      },
+    },
+  },
+];
+
+export function renderNichePrompt(
+  template: string,
+  vars: {
+    store_name: string;
+    address: string;
+    instagram_url: string;
+    delivery_fee: string;
+    business_hours: string;
+    catalog_url: string;
+  },
+): string {
+  return template
+    .replaceAll('{{store_name}}', vars.store_name)
+    .replaceAll('{{address}}', vars.address)
+    .replaceAll('{{instagram_url}}', vars.instagram_url)
+    .replaceAll('{{delivery_fee}}', vars.delivery_fee)
+    .replaceAll('{{business_hours}}', vars.business_hours)
+    .replaceAll('{{catalog_url}}', vars.catalog_url);
+}
+
+/**
+ * Debounce curto por cliente (3s padrão): junta mensagens picadas em uma única chamada OpenRouter.
+ */
+export function enqueueIncomingMessage(msg: IncomingWhatsAppMessage): void {
+  const key = `${msg.instance}:${msg.fromPhone}`;
+  const existing = debounceMap.get(key);
+
+  if (existing) {
+    clearTimeout(existing.timer);
+    if (msg.text) existing.texts.push(msg.text);
+    if (msg.imageUrl) existing.merged.imageUrl = msg.imageUrl;
+    if (msg.audioUrl) existing.merged.audioUrl = msg.audioUrl;
+    existing.merged.pushName = msg.pushName ?? existing.merged.pushName;
+    existing.timer = setTimeout(() => {
+      const done = debounceMap.get(key);
+      debounceMap.delete(key);
+      if (done) {
+        done.merged.text = done.texts.join('\n') || null;
+        void processCustomerTurn(done.merged).catch((err) =>
+          console.error('[aiAgent] erro no turno:', err),
+        );
+      }
+    }, config.aiDebounceMs);
+    return;
+  }
+
+  const timer = setTimeout(() => {
+    const done = debounceMap.get(key);
+    debounceMap.delete(key);
+    if (done) {
+      done.merged.text = done.texts.join('\n') || null;
+      void processCustomerTurn(done.merged).catch((err) =>
+        console.error('[aiAgent] erro no turno:', err),
+      );
+    }
+  }, config.aiDebounceMs);
+
+  debounceMap.set(key, {
+    timer,
+    merged: { ...msg },
+    texts: msg.text ? [msg.text] : [],
+  });
+}
+
+async function callOpenRouter(messages: any[], tools: any[]): Promise<any> {
+  if (!config.openRouterApiKey) {
+    throw new Error('OPENROUTER_API_KEY não configurada.');
+  }
+
+  const models = [config.openRouterModel, config.openRouterFallbackModel].filter(
+    (m, i, arr) => Boolean(m) && arr.indexOf(m) === i,
+  );
+
+  let lastErr: unknown;
+  for (const model of models) {
+    try {
+      const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${config.openRouterApiKey}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': config.publicAppUrl,
+          'X-Title': 'Kairos Vendedor Digital',
+        },
+        body: JSON.stringify({
+          model,
+          messages,
+          tools,
+          tool_choice: 'auto',
+          temperature: 0.3,
+          max_tokens: 600,
+        }),
+      });
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        throw new Error(`OpenRouter (${model}) HTTP ${res.status}: ${body.slice(0, 200)}`);
+      }
+      return await res.json();
+    } catch (err) {
+      lastErr = err;
+      console.warn(`[aiAgent] fallback após falha no modelo ${model}:`, err);
+    }
+  }
+  throw lastErr;
+}
+
+export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise<void> {
+  const storeRes = await pool.query(
+    `SELECT s.*, t.system_prompt
+     FROM stores s
+     JOIN niche_templates t ON t.niche = s.niche
+     WHERE s.evolution_instance = $1
+     LIMIT 1`,
+    [msg.instance],
+  );
+  if (!storeRes.rows.length) return;
+
+  const store = storeRes.rows[0];
+  if (!store.ai_enabled) return;
+
+  const convRes = await pool.query(
+    `INSERT INTO conversations (store_id, customer_phone, customer_name, ai_paused, messages)
+     VALUES ($1, $2, $3, false, '[]'::jsonb)
+     ON CONFLICT (store_id, customer_phone)
+     DO UPDATE SET customer_name = COALESCE(EXCLUDED.customer_name, conversations.customer_name),
+                   updated_at = NOW()
+     RETURNING id, ai_paused, messages`,
+    [store.id, msg.fromPhone, msg.pushName],
+  );
+
+  const conv = convRes.rows[0];
+  if (conv.ai_paused) return;
+
+  const history: StoredMessage[] = Array.isArray(conv.messages)
+    ? (conv.messages as StoredMessage[]).slice(-MAX_CONTEXT_MESSAGES)
+    : [];
+
+  const systemPrompt = renderNichePrompt(String(store.system_prompt), {
+    store_name: String(store.name),
+    address: String(store.address ?? 'Consulte no WhatsApp'),
+    instagram_url: String(store.instagram_url ?? 'Não informado'),
+    delivery_fee: formatDeliveryFeeText(store.delivery_fee as DeliveryFeeConfig),
+    business_hours: String(store.business_hours ?? 'Consulte horário de atendimento'),
+    catalog_url: `${config.publicAppUrl}/${store.slug}`,
+  });
+
+  const userContentParts: any[] = [];
+  if (msg.text) {
+    userContentParts.push({ type: 'text', text: msg.text });
+  }
+  if (msg.imageUrl) {
+    userContentParts.push({ type: 'image_url', image_url: { url: msg.imageUrl } });
+    if (!msg.text) {
+      userContentParts.push({
+        type: 'text',
+        text: 'O cliente enviou esta imagem/print de produto. Identifique o item e consulte search_products.',
+      });
+    }
+  }
+  if (msg.audioUrl && !msg.text) {
+    userContentParts.push({
+      type: 'text',
+      text: `[Cliente enviou um áudio (${msg.audioUrl}). Se não conseguir ouvir o conteúdo, peça gentilmente para resumir em texto ou chame pause_ai se necessário.]`,
+    });
+  }
+  if (!userContentParts.length) return;
+
+  const llmMessages: any[] = [
+    { role: 'system', content: systemPrompt },
+    ...history.map((m) => ({ role: m.role, content: m.content })),
+    {
+      role: 'user',
+      content: userContentParts.length === 1 && userContentParts[0].type === 'text'
+        ? userContentParts[0].text
+        : userContentParts,
+    },
+  ];
+
+  let finalReply = '';
+  const provider = (store.whatsapp_provider || config.whatsappProvider) as WhatsAppProvider;
+
+  for (let round = 0; round < 5; round++) {
+    const completion = await callOpenRouter(llmMessages, AI_TOOLS);
+    const choice = completion.choices?.[0]?.message;
+    if (!choice) break;
+
+    const toolCalls = Array.isArray(choice.tool_calls) ? choice.tool_calls : [];
+    if (!toolCalls.length) {
+      finalReply = typeof choice.content === 'string' ? choice.content.trim() : '';
+      break;
+    }
+
+    llmMessages.push(choice);
+
+    for (const tc of toolCalls) {
+      const fnName = tc.function?.name as string;
+      let args: Record<string, any> = {};
+      try {
+        args = JSON.parse(tc.function?.arguments ?? '{}');
+      } catch {
+        args = {};
+      }
+
+      let toolOutput: unknown;
+      try {
+        if (fnName === 'search_products') {
+          toolOutput = await searchProducts(
+            store.id,
+            store.slug,
+            String(args.query ?? ''),
+            args.variation ? String(args.variation) : undefined,
+          );
+        } else if (fnName === 'create_reservation') {
+          toolOutput = await createReservation({
+            storeId: store.id,
+            customerPhone: msg.fromPhone,
+            customerName: msg.pushName,
+            items: (Array.isArray(args.items) ? args.items : []) as ReservationItemInput[],
+            deliveryType: args.delivery_type === 'entrega' ? 'entrega' : 'retirada',
+            deliveryAddress: args.address ? String(args.address) : null,
+          });
+        } else if (fnName === 'generate_pix') {
+          const orderId = String(args.order_id ?? '');
+          const ordRes = await pool.query(
+            `SELECT id, total, status FROM orders WHERE id = $1 AND store_id = $2 LIMIT 1`,
+            [orderId, store.id],
+          );
+          if (!ordRes.rows.length) {
+            throw new Error('Pedido não encontrado para esta loja.');
+          }
+          const ord = ordRes.rows[0];
+          const pixProvider = (store.pix_provider || config.pixProvider) as PixProviderName;
+          const apiKey = decryptSecret(store.pix_api_key_enc as string | null);
+          const pix = await createDynamicPix({
+            provider: pixProvider,
+            apiKey,
+            orderId: ord.id,
+            amount: Number(ord.total),
+            description: `Pedido ${store.name} #${String(ord.id).slice(0, 8)}`,
+            customerName: msg.pushName ?? 'Cliente',
+          });
+          await pool.query(
+            `UPDATE orders SET pix_qr_code = $1, pix_payment_id = $2, updated_at = NOW() WHERE id = $3 AND store_id = $4`,
+            [pix.qrCode, pix.paymentId, ord.id, store.id],
+          );
+          toolOutput = {
+            orderId: ord.id,
+            amount: Number(ord.total),
+            pixCopiaECola: pix.qrCode,
+            paymentId: pix.paymentId,
+            provider: pix.provider,
+          };
+        } else if (fnName === 'pause_ai') {
+          const reason = String(args.reason ?? 'Solicitou atendimento humano');
+          await pool.query(
+            `UPDATE conversations SET ai_paused = true, pause_reason = $1, updated_at = NOW() WHERE id = $2`,
+            [reason, conv.id],
+          );
+          await sendText(
+            provider,
+            msg.instance,
+            String(store.owner_phone),
+            `⚠️ *Atendimento Humano Solicitado*\nLoja: ${store.name}\nCliente: ${msg.pushName ?? msg.fromPhone} (${msg.fromPhone})\nMotivo: ${reason}\nA IA foi pausada nessa conversa.`,
+          );
+          toolOutput = { paused: true, reason };
+        } else {
+          toolOutput = { error: `Ferramenta desconhecida: ${fnName}` };
+        }
+      } catch (err) {
+        toolOutput = { error: err instanceof Error ? err.message : String(err) };
+      }
+
+      llmMessages.push({
+        role: 'tool',
+        tool_call_id: tc.id,
+        content: JSON.stringify(toolOutput),
+      });
+    }
+  }
+
+  if (!finalReply) return;
+
+  const userSummary = msg.text || (msg.imageUrl ? '[Imagem enviada]' : '[Áudio enviado]');
+  const updatedHistory: StoredMessage[] = [
+    ...history,
+    { role: 'user' as const, content: userSummary, at: new Date().toISOString() },
+    { role: 'assistant' as const, content: finalReply, at: new Date().toISOString() },
+  ].slice(-MAX_CONTEXT_MESSAGES);
+
+  await pool.query(
+    `UPDATE conversations SET messages = $1::jsonb, updated_at = NOW() WHERE id = $2`,
+    [JSON.stringify(updatedHistory), conv.id],
+  );
+
+  await sendText(provider, msg.instance, msg.fromPhone, finalReply);
+}

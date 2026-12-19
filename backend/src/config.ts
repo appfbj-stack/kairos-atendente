@@ -1,0 +1,27 @@
+import 'dotenv/config';
+
+export const config = {
+  nodeEnv: process.env.NODE_ENV ?? 'development',
+  port: Number(process.env.PORT ?? 3251),
+  databaseUrl:
+    process.env.DATABASE_URL ??
+    'postgresql://vendedor:vendedor@localhost:5432/kairos_vendedor',
+  jwtSecret: process.env.JWT_SECRET ?? 'dev_only_jwt_secret_change_in_prod_64chars',
+  encryptionKeyHex:
+    process.env.ENCRYPTION_KEY ??
+    '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+  publicAppUrl: (process.env.PUBLIC_APP_URL ?? 'https://vendas.kairostecnologia.cloud').replace(/\/+$/, ''),
+  openRouterApiKey: process.env.OPENROUTER_API_KEY ?? '',
+  openRouterModel: process.env.OPENROUTER_MODEL ?? 'google/gemini-2.5-flash-lite',
+  openRouterFallbackModel: process.env.OPENROUTER_FALLBACK_MODEL ?? 'google/gemini-2.0-flash-001',
+  whatsappProvider: (process.env.WHATSAPP_PROVIDER ?? 'waha') as 'waha' | 'evolution',
+  wahaApiUrl: (process.env.WAHA_API_URL ?? 'http://127.0.0.1:8083').replace(/\/+$/, ''),
+  wahaApiKey: process.env.WAHA_API_KEY ?? '',
+  evolutionApiUrl: (process.env.EVOLUTION_API_URL ?? 'http://127.0.0.1:3253').replace(/\/+$/, ''),
+  evolutionApiKey: process.env.EVOLUTION_API_KEY ?? '',
+  webhookSecret: process.env.WEBHOOK_SECRET ?? '',
+  pixProvider: (process.env.PIX_PROVIDER ?? 'mock') as 'mock' | 'mercadopago' | 'asaas',
+  pixWebhookSecret: process.env.PIX_WEBHOOK_SECRET ?? '',
+  reservationMinutes: Number(process.env.RESERVATION_MINUTES ?? 15),
+  aiDebounceMs: Number(process.env.AI_DEBOUNCE_MS ?? 3000),
+} as const;
