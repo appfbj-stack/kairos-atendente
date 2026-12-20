@@ -30,6 +30,20 @@ interface PendingDebounce {
 }
 
 const MAX_CONTEXT_MESSAGES = 10;
+export const MAX_INCOMING_TEXT_CHARS = 2000;
+export const MAX_AUDIO_BYTES = 2 * 1024 * 1024; // ~2 min de áudio WhatsApp
+export const MAX_IMAGE_BYTES = 3 * 1024 * 1024; // 3 MB
+
+export function clampIncomingText(
+  text: string | null | undefined,
+  maxChars = MAX_INCOMING_TEXT_CHARS,
+): string | null {
+  if (!text) return null;
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  return trimmed.length > maxChars ? trimmed.slice(0, maxChars) : trimmed;
+}
+
 const debounceMap = new Map<string, PendingDebounce>();
 
 const MODEL_RATES_USD_PER_1M: Record<string, { in: number; out: number }> = {
@@ -316,6 +330,7 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
   const instanceToken = decryptSecret(store.whatsapp_token_enc as string | null);
 
   const userContentParts: any[] = [];
+  const safeText = clampIncomingText(msg.text);
   let textEmbeddedInAudio = false;
 
   if (msg.audioUrl) {
@@ -334,7 +349,13 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
       downloaded: Boolean(audioMedia),
       mime: audioMedia?.mimetype ?? null,
     });
-    if (audioMedia) {
+    const audioBytes = audioMedia ? Math.floor(audioMedia.base64.length * 0.75) : 0;
+    if (audioMedia && audioBytes > MAX_AUDIO_BYTES) {
+      userContentParts.push({
+        type: 'text',
+        text: '[O cliente enviou um áudio muito longo (acima de 2 minutos). Peça educadamente para resumir em um áudio mais curto ou por texto.]',
+      });
+    } else if (audioMedia) {
       const mimeLower = audioMedia.mimetype.toLowerCase();
       const fmt =
         mimeLower.includes('mpeg') || mimeLower.includes('mp3')
@@ -348,12 +369,12 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
       });
       userContentParts.push({
         type: 'text',
-        text: msg.text
-          ? `O cliente enviou este áudio junto com o texto: "${msg.text}". Ouça o áudio e responda naturalmente.`
+        text: safeText
+          ? `O cliente enviou este áudio junto com o texto: "${safeText}". Ouça o áudio e responda naturalmente.`
           : 'O cliente enviou este áudio no WhatsApp. Ouça atentamente o que ele falou e responda de forma natural e objetiva.',
       });
       textEmbeddedInAudio = true;
-    } else if (!msg.text) {
+    } else if (!safeText) {
       userContentParts.push({
         type: 'text',
         text: '[Não foi possível carregar este áudio agora. Peça gentilmente para o cliente reenviar o áudio ou escrever em texto.]',
@@ -377,29 +398,37 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
       downloaded: Boolean(imgMedia),
       mime: imgMedia?.mimetype ?? null,
     });
-    const imgDataUrl = imgMedia
-      ? `data:${imgMedia.mimetype};base64,${imgMedia.base64}`
-      : msg.imageUrl.startsWith('http') && !msg.imageUrl.toLowerCase().includes('.enc')
-        ? msg.imageUrl
-        : null;
-    if (imgDataUrl) {
-      userContentParts.push({ type: 'image_url', image_url: { url: imgDataUrl } });
-      if (!msg.text) {
-        userContentParts.push({
-          type: 'text',
-          text: 'O cliente enviou esta imagem/print no WhatsApp. Analise o que aparece na imagem e responda de acordo com o contexto da conversa (consulte search_products se for um produto).',
-        });
-      }
-    } else if (!msg.text) {
+    const imgBytes = imgMedia ? Math.floor(imgMedia.base64.length * 0.75) : 0;
+    if (imgMedia && imgBytes > MAX_IMAGE_BYTES) {
       userContentParts.push({
         type: 'text',
-        text: '[Não foi possível abrir esta imagem agora. Peça gentilmente para o cliente reenviar a foto.]',
+        text: '[O cliente enviou uma imagem muito pesada (acima de 3 MB). Peça educadamente para enviar uma foto mais leve ou print da tela.]',
       });
+    } else {
+      const imgDataUrl = imgMedia
+        ? `data:${imgMedia.mimetype};base64,${imgMedia.base64}`
+        : msg.imageUrl.startsWith('http') && !msg.imageUrl.toLowerCase().includes('.enc')
+          ? msg.imageUrl
+          : null;
+      if (imgDataUrl) {
+        userContentParts.push({ type: 'image_url', image_url: { url: imgDataUrl } });
+        if (!safeText) {
+          userContentParts.push({
+            type: 'text',
+            text: 'O cliente enviou esta imagem/print no WhatsApp. Analise o que aparece na imagem e responda de acordo com o contexto da conversa (consulte search_products se for um produto).',
+          });
+        }
+      } else if (!safeText) {
+        userContentParts.push({
+          type: 'text',
+          text: '[Não foi possível abrir esta imagem agora. Peça gentilmente para o cliente reenviar a foto.]',
+        });
+      }
     }
   }
 
-  if (msg.text && !textEmbeddedInAudio) {
-    userContentParts.push({ type: 'text', text: msg.text });
+  if (safeText && !textEmbeddedInAudio) {
+    userContentParts.push({ type: 'text', text: safeText });
   }
   if (!userContentParts.length) return;
 
@@ -545,7 +574,7 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
 
   if (!finalReply) return;
 
-  const userSummary = msg.text || (msg.imageUrl ? '[Imagem enviada]' : '[Áudio enviado]');
+  const userSummary = safeText || (msg.imageUrl ? '[Imagem enviada]' : '[Áudio enviado]');
   const updatedHistory: StoredMessage[] = [
     ...history,
     { role: 'user' as const, content: userSummary, at: new Date().toISOString() },

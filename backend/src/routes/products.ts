@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { pool } from '../db/pool.js';
 import { requireAuth } from '../middleware/auth.js';
+import { cleanupUnusedStoreUpload } from './uploads.js';
 
 const variationSchema = z.object({
   label: z.string().min(1).max(60),
@@ -100,6 +101,15 @@ export async function productRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(400).send({ error: 'empty_update', message: 'Nenhum campo para atualizar.' });
     }
 
+    let oldImageUrl: string | null = null;
+    if (d.imageUrl !== undefined) {
+      const prevRes = await pool.query(
+        `SELECT image_url FROM products WHERE id = $1 AND store_id = $2 LIMIT 1`,
+        [id, req.auth!.storeId],
+      );
+      oldImageUrl = (prevRes.rows[0]?.image_url as string | null) ?? null;
+    }
+
     fields.push(`updated_at = NOW()`);
     values.push(id, req.auth!.storeId);
 
@@ -112,17 +122,24 @@ export async function productRoutes(app: FastifyInstance): Promise<void> {
     if (!res.rows.length) {
       return reply.code(404).send({ error: 'not_found', message: 'Produto não encontrado.' });
     }
+    if (d.imageUrl !== undefined && oldImageUrl && oldImageUrl !== d.imageUrl) {
+      void cleanupUnusedStoreUpload(req.auth!.storeId, oldImageUrl);
+    }
     return reply.send({ product: res.rows[0] });
   });
 
   app.delete('/api/products/:id', { preHandler: requireAuth }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const res = await pool.query(
-      `DELETE FROM products WHERE id = $1 AND store_id = $2 RETURNING id`,
+      `DELETE FROM products WHERE id = $1 AND store_id = $2 RETURNING id, image_url`,
       [id, req.auth!.storeId],
     );
     if (!res.rows.length) {
       return reply.code(404).send({ error: 'not_found', message: 'Produto não encontrado.' });
+    }
+    const deletedImg = res.rows[0]?.image_url as string | null;
+    if (deletedImg) {
+      void cleanupUnusedStoreUpload(req.auth!.storeId, deletedImg);
     }
     return reply.send({ ok: true, id });
   });

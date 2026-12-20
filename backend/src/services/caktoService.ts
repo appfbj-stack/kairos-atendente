@@ -19,12 +19,34 @@ export interface AtendentePlanCatalogItem {
   priceMonthly: number;
   priceCents: number;
   messagesPerMonth: number;
+  maxImages: number;
   popular: boolean;
   badge: string;
   features: string[];
   checkoutUrl: string | null;
   caktoProductId: string | null;
   caktoOfferId: string | null;
+}
+
+/**
+ * Limite de imagens hospedadas por loja conforme o plano.
+ * Retorna null para contas ilimitadas (Master / Super Admin).
+ */
+export function getStoreImageLimit(
+  planSlug: string | null | undefined,
+  isUnlimited: boolean,
+): number | null {
+  if (isUnlimited || planSlug === 'ilimitado') return null;
+  switch ((planSlug ?? '').toLowerCase().trim()) {
+    case 'escala':
+      return 120;
+    case 'pro':
+      return 60;
+    case 'basico':
+      return 30;
+    default:
+      return 10;
+  }
 }
 
 export interface ParsedCaktoEvent {
@@ -59,6 +81,7 @@ export function getAtendentePlansCatalog(
       priceMonthly: 49.47,
       priceCents: 4947,
       messagesPerMonth: 1000,
+      maxImages: 30,
       popular: false,
       badge: 'Entrada',
       features: [
@@ -66,7 +89,7 @@ export function getAtendentePlansCatalog(
         'Escuta áudios e analisa imagens/prints enviados',
         'Todos os 14 templates prontos (lojas, serviços, tecnologia)',
         'Mini-Loja PWA pública + reserva de estoque em 15 min',
-        'Painel de consumo de tokens em tempo real',
+        'Painel de consumo de mensagens + até 30 fotos na loja',
         'Renovação automática via Pix ou Cartão na Cakto',
       ],
       checkoutUrl: (env.CAKTO_PLAN_BASICO_CHECKOUT_URL ?? '').trim() || null,
@@ -80,13 +103,14 @@ export function getAtendentePlansCatalog(
       priceMonthly: 79.47,
       priceCents: 7947,
       messagesPerMonth: 1600,
+      maxImages: 60,
       popular: true,
       badge: 'Mais Popular',
       features: [
         '1.600 mensagens da IA por mês (com trava automática)',
         'Escuta áudios e analisa imagens/prints enviados',
         'Todos os 14 templates prontos + Pix dinâmico',
-        'Mini-Loja PWA ilimitada em produtos e variações',
+        'Mini-Loja PWA completa + até 60 fotos de produtos',
         'Alerta automático ao atingir o limite ou pedir humano',
         'Renovação automática via Pix ou Cartão na Cakto',
       ],
@@ -101,6 +125,7 @@ export function getAtendentePlansCatalog(
       priceMonthly: 120.0,
       priceCents: 12000,
       messagesPerMonth: 3000,
+      maxImages: 120,
       popular: false,
       badge: 'Alto Volume',
       features: [
@@ -108,7 +133,7 @@ export function getAtendentePlansCatalog(
         'Escuta áudios e analisa imagens/prints enviados',
         'Todos os 14 templates + suporte prioritário no WhatsApp',
         'Mini-Loja PWA completa com link direto para o WhatsApp',
-        'Relatório completo de tokens e conversas no painel',
+        'Até 120 fotos na loja + relatório de mensagens em tempo real',
         'Renovação automática via Pix ou Cartão na Cakto',
       ],
       checkoutUrl: (env.CAKTO_PLAN_ESCALA_CHECKOUT_URL ?? '').trim() || null,

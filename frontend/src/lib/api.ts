@@ -117,6 +117,7 @@ export interface PlanCatalogItem {
   priceMonthly: number;
   priceCents: number;
   messagesPerMonth: number;
+  maxImages?: number;
   popular: boolean;
   badge: string;
   features: string[];
@@ -142,15 +143,33 @@ export interface StorePlanState {
 }
 
 export interface StoreUsageResponse {
+  isMaster?: boolean;
   limitMode: 'unlimited' | 'capped' | string;
-  activeModel: string;
-  fallbackModel: string;
-  usdToBrl: number;
+  activeModel?: string;
+  fallbackModel?: string;
+  usdToBrl?: number;
   plan?: StorePlanState;
-  today: UsageBucket;
-  month: UsageBucket;
-  allTime: UsageBucket;
-  recent: UsageLogRow[];
+  messages?: {
+    today: number;
+    last30Days: number;
+    allTime: number;
+    conversationsTotal: number;
+  };
+  storage?: {
+    imagesUsed: number;
+    imageLimit: number | null;
+    remainingImages: number | null;
+  };
+  countingRule?: string;
+  recentMessages?: Array<{
+    id: string;
+    customer_phone: string | null;
+    created_at: string;
+  }>;
+  today?: UsageBucket;
+  month?: UsageBucket;
+  allTime?: UsageBucket;
+  recent?: UsageLogRow[];
 }
 
 export interface AdminOverview {
@@ -329,7 +348,11 @@ export const api = {
 
   uploads: {
     image: (dataUrl: string) =>
-      apiRequest<{ url: string; filename: string }>('POST', '/api/uploads/image', { dataUrl }),
+      apiRequest<{ url: string; filename: string; used?: number; limit?: number | null }>(
+        'POST',
+        '/api/uploads/image',
+        { dataUrl },
+      ),
   },
 
   products: {

@@ -3,12 +3,14 @@ import { z } from 'zod';
 import { config } from '../config.js';
 import { pool } from '../db/pool.js';
 import { requireAuth } from '../middleware/auth.js';
+import { getStoreImageLimit } from '../services/caktoService.js';
 import {
   ensureSessionAndGetQr,
   getConnectionStatus,
   type WhatsAppProvider,
 } from '../services/whatsappGateway.js';
 import { decryptSecret, encryptSecret, sanitizePhone } from '../utils/crypto.js';
+import { cleanupUnusedStoreUpload, countAndPruneStoreUploads } from './uploads.js';
 
 const updateStoreSchema = z.object({
   name: z.string().min(2).max(140).optional(),
@@ -99,6 +101,15 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(400).send({ error: 'empty_update', message: 'Nenhum campo para atualizar.' });
     }
 
+    let oldLogoUrl: string | null = null;
+    if (d.logoUrl !== undefined) {
+      const prevRes = await pool.query(
+        `SELECT logo_url FROM stores WHERE id = $1 LIMIT 1`,
+        [req.auth!.storeId],
+      );
+      oldLogoUrl = (prevRes.rows[0]?.logo_url as string | null) ?? null;
+    }
+
     fields.push(`updated_at = NOW()`);
     values.push(req.auth!.storeId);
 
@@ -111,6 +122,10 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
                  evolution_instance, ai_enabled, owner_phone, updated_at`,
       values,
     );
+
+    if (d.logoUrl !== undefined && oldLogoUrl && oldLogoUrl !== d.logoUrl) {
+      void cleanupUnusedStoreUpload(req.auth!.storeId, oldLogoUrl);
+    }
 
     return reply.send({ store: res.rows[0] });
   });
@@ -162,9 +177,10 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ provider, instance: instanceName, ...status });
   });
 
-  /** Consumo de tokens, custo estimado e franquia mensal da loja */
+  /** Consumo de mensagens, armazenamento e (somente Master) tokens/custo real */
   app.get('/api/store/usage', { preHandler: requireAuth }, async (req, reply) => {
-    const [storeRes, aggRes, recentRes] = await Promise.all([
+    const isMaster = req.auth!.role === 'superadmin';
+    const [storeRes, aggRes, recentRes, convCountRes, imagesUsed] = await Promise.all([
       pool.query(
         `SELECT plan_slug, monthly_message_limit, messages_used_cycle, is_unlimited, plan_status, plan_period_end
          FROM stores
@@ -202,6 +218,11 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
          LIMIT 10`,
         [req.auth!.storeId],
       ),
+      pool.query(
+        `SELECT COUNT(*)::int AS total FROM conversations WHERE store_id = $1`,
+        [req.auth!.storeId],
+      ),
+      countAndPruneStoreUploads(req.auth!.storeId),
     ]);
 
     const sRow = storeRes.rows[0] ?? {};
@@ -209,13 +230,14 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
     const messagesUsed = Number(sRow.messages_used_cycle) || 0;
     const messageLimit = isUnlimited ? null : (Number(sRow.monthly_message_limit) || 0);
     const remainingMessages = isUnlimited ? null : Math.max(0, (messageLimit ?? 0) - messagesUsed);
+    const imageLimit = isMaster
+      ? null
+      : getStoreImageLimit(sRow.plan_slug as string | undefined, isUnlimited);
 
     const r = aggRes.rows[0] ?? {};
-    return reply.send({
+    const basePayload = {
+      isMaster,
       limitMode: isUnlimited ? 'unlimited' : 'capped',
-      activeModel: config.openRouterModel,
-      fallbackModel: config.openRouterFallbackModel,
-      usdToBrl: 5.8,
       plan: {
         slug: String(sRow.plan_slug || (isUnlimited ? 'ilimitado' : 'trial')),
         isUnlimited,
@@ -225,6 +247,34 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
         remainingMessages,
         periodEnd: sRow.plan_period_end ?? null,
       },
+      messages: {
+        today: Number(r.today_calls) || 0,
+        last30Days: Number(r.month_calls) || 0,
+        allTime: Number(r.all_calls) || 0,
+        conversationsTotal: Number(convCountRes.rows[0]?.total) || 0,
+      },
+      storage: {
+        imagesUsed,
+        imageLimit,
+        remainingImages: imageLimit === null ? null : Math.max(0, imageLimit - imagesUsed),
+      },
+      countingRule: '1 resposta enviada pela IA = 1 mensagem',
+      recentMessages: recentRes.rows.map((row) => ({
+        id: row.id,
+        customer_phone: row.customer_phone,
+        created_at: row.created_at,
+      })),
+    };
+
+    if (!isMaster) {
+      return reply.send(basePayload);
+    }
+
+    return reply.send({
+      ...basePayload,
+      activeModel: config.openRouterModel,
+      fallbackModel: config.openRouterFallbackModel,
+      usdToBrl: 5.8,
       today: {
         calls: Number(r.today_calls) || 0,
         promptTokens: Number(r.today_prompt_tokens) || 0,

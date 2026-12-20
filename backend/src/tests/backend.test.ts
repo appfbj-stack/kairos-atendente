@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { estimateCostUsd, renderNichePrompt } from '../services/aiAgent.js';
+import { clampIncomingText, estimateCostUsd, MAX_INCOMING_TEXT_CHARS, renderNichePrompt } from '../services/aiAgent.js';
 import {
   checkStoreMessageAllowance,
   getAtendentePlansCatalog,
+  getStoreImageLimit,
   parseCaktoEvent,
   resolvePlanFromCaktoEvent,
   verifyCaktoAuth,
@@ -355,4 +356,24 @@ test('validateAndDecodeImageDataUrl aceita PNG válido e rejeita arquivo falso/i
     validateAndDecodeImageDataUrl(`data:image/svg+xml;base64,${Buffer.from('<svg/>').toString('base64')}`),
     null,
   );
+});
+
+test('getStoreImageLimit aplica limite por plano e libera conta ilimitada', () => {
+  assert.equal(getStoreImageLimit('ilimitado', true), null);
+  assert.equal(getStoreImageLimit('basico', true), null);
+  assert.equal(getStoreImageLimit('trial', false), 10);
+  assert.equal(getStoreImageLimit('basico', false), 30);
+  assert.equal(getStoreImageLimit('pro', false), 60);
+  assert.equal(getStoreImageLimit('escala', false), 120);
+  assert.equal(getStoreImageLimit(undefined, false), 10);
+});
+
+test('clampIncomingText trunca textos longos em 2000 caracteres', () => {
+  assert.equal(clampIncomingText('  oi  '), 'oi');
+  assert.equal(clampIncomingText('   '), null);
+  assert.equal(clampIncomingText(null), null);
+  const longText = 'A'.repeat(MAX_INCOMING_TEXT_CHARS + 500);
+  const clamped = clampIncomingText(longText);
+  assert.ok(clamped);
+  assert.equal(clamped.length, MAX_INCOMING_TEXT_CHARS);
 });
