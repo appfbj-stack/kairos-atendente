@@ -95,7 +95,7 @@ services:
 
   # Evolution API dedicada e isolada (multi-lojas, QR Code por instância)
   evolution:
-    image: atendai/evolution-api:v2.2.3
+    image: evoapicloud/evolution-api:v2.2.3
     container_name: kairos-vendedor-evolution
     restart: unless-stopped
     depends_on:
