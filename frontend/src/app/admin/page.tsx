@@ -177,9 +177,7 @@ export default function SuperAdminPage() {
         <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-7 shadow-xl space-y-5">
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5">
-              <div className="w-10 h-10 rounded-xl bg-slate-900 dark:bg-teal-600 text-white flex items-center justify-center">
-                <ShieldCheck className="w-5 h-5 text-amber-300 dark:text-white" />
-              </div>
+              <img src="/icon.svg" alt="Kairós" className="w-10 h-10 rounded-xl shadow-sm shrink-0" />
               <div>
                 <h1 className="text-lg font-black leading-tight">Portal Exclusivo Super Admin</h1>
                 <p className="text-xs text-slate-500 dark:text-slate-400">Kairós Atendente / Vendedor</p>
@@ -252,7 +250,7 @@ export default function SuperAdminPage() {
       <header className="sticky top-0 z-20 bg-slate-900 text-white border-b border-slate-800">
         <div className="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <ShieldCheck className="w-6 h-6 text-amber-300 shrink-0" />
+            <img src="/icon.svg" alt="Kairós" className="w-8 h-8 rounded-lg shrink-0" />
             <div>
               <p className="font-black text-sm leading-tight">Super Admin · Kairós Atendente</p>
               <p className="text-[11px] text-slate-400">Visão global de todas as lojas, usuários e pedidos</p>

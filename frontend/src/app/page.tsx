@@ -112,9 +112,7 @@ export default function HomePage() {
       <header className="sticky top-0 z-20 border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 backdrop-blur">
         <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-teal-600 text-white flex items-center justify-center shadow-sm">
-              <Store className="w-5 h-5" />
-            </div>
+            <img src="/icon.svg" alt="Kairós" className="w-9 h-9 rounded-xl shadow-sm" />
             <div>
               <p className="font-extrabold text-sm sm:text-base leading-tight">
                 Kairós <span className="text-teal-600 dark:text-teal-400">Vendedor</span>
