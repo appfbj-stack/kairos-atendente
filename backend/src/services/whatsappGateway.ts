@@ -28,9 +28,22 @@ export interface ConnectionStatusResult {
   phone: string | null;
 }
 
-function normalizePhoneFromJid(jid: string | undefined | null): string {
+export function normalizePhoneFromJid(jid: string | undefined | null): string {
   if (!jid) return '';
-  return sanitizePhone(jid.split('@')[0] ?? '');
+  const beforeAt = jid.split('@')[0] ?? '';
+  const beforeDevice = beforeAt.split(':')[0] ?? '';
+  return sanitizePhone(beforeDevice);
+}
+
+function pickBestJid(candidates: unknown[]): string {
+  const cleaned = candidates
+    .map((v) => (typeof v === 'string' ? v.trim() : ''))
+    .filter((v) => v.length > 0);
+  if (!cleaned.length) return '';
+  if (cleaned.some((v) => v.includes('@g.us') || v === 'status@broadcast')) {
+    return cleaned.find((v) => v.includes('@g.us') || v === 'status@broadcast') ?? '';
+  }
+  return cleaned.find((v) => !v.includes('@lid')) ?? cleaned[0] ?? '';
 }
 
 /**
@@ -57,7 +70,7 @@ export function parseIncomingWebhook(
     if (m.direction && m.direction !== 'in') return null;
     if (chat.is_group === true) return null;
 
-    const fromJid = String(m.author?.phone ?? m.author?.id ?? chat.id ?? '');
+    const fromJid = pickBestJid([m.author?.phone, chat.phone, m.author?.id, chat.id]);
     if (!fromJid || fromJid.includes('@g.us') || fromJid === 'status@broadcast') return null;
 
     const fromPhone = normalizePhoneFromJid(fromJid);
@@ -111,7 +124,7 @@ export function parseIncomingWebhook(
       return null;
     }
 
-    const fromJid = String(m.sender ?? m.chatid ?? chat.wa_chatid ?? '');
+    const fromJid = pickBestJid([m.sender_pn, chat.phone, m.chatid, chat.wa_chatid, m.sender]);
     if (!fromJid || fromJid.includes('@g.us') || fromJid === 'status@broadcast') return null;
 
     const fromPhone = normalizePhoneFromJid(fromJid);

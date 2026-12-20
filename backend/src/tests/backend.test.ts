@@ -3,7 +3,7 @@ import test from 'node:test';
 import { renderNichePrompt } from '../services/aiAgent.js';
 import { createDynamicPix, parsePixWebhook } from '../services/pixProvider.js';
 import { calculateDeliveryFee } from '../services/stockService.js';
-import { parseIncomingWebhook } from '../services/whatsappGateway.js';
+import { normalizePhoneFromJid, parseIncomingWebhook } from '../services/whatsappGateway.js';
 import { decryptSecret, encryptSecret, verifyHmacSha256 } from '../utils/crypto.js';
 
 test('encryptSecret e decryptSecret preservam texto com AES-256-GCM', () => {
@@ -141,6 +141,33 @@ test('parseIncomingWebhook aceita Orkesio v3 (type: message.received)', () => {
     },
   });
   assert.equal(groupMsg, null);
+});
+
+test('normalizePhoneFromJid remove sufixo multi-device (:3) do WhatsApp', () => {
+  assert.equal(normalizePhoneFromJid('5515991522240:3@s.whatsapp.net'), '5515991522240');
+  assert.equal(normalizePhoneFromJid('5515992724313:12@c.us'), '5515992724313');
+  assert.equal(normalizePhoneFromJid('5515991522240@s.whatsapp.net'), '5515991522240');
+});
+
+test('parseIncomingWebhook UAZAPI prioriza telefone real sobre @lid', () => {
+  const valid = parseIncomingWebhook(
+    {
+      EventType: 'messages',
+      message: {
+        messageid: 'uaz-lid-1',
+        sender: '78971597271125@lid',
+        chatid: '5515992724313@s.whatsapp.net',
+        fromMe: false,
+        wasSentByApi: false,
+        isGroup: false,
+        messageType: 'text',
+        text: 'Oi, tudo bem?',
+      },
+    },
+    'loja_kairos_demo',
+  );
+  assert.ok(valid);
+  assert.equal(valid.fromPhone, '5515992724313');
 });
 
 test('calculateDeliveryFee trata retirada, taxa fixa e bairro', () => {
