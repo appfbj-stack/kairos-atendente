@@ -228,3 +228,48 @@ test('estimateCostUsd calcula custo do Gemini Flash-Lite e prioriza valor report
   const reported = estimateCostUsd('google/gemini-2.5-flash-lite', 1000, 500, 0.00075);
   assert.equal(reported, 0.00075);
 });
+
+test('parseIncomingWebhook UAZAPI aceita AudioMessage sem fileURL usando messageid', () => {
+  const valid = parseIncomingWebhook(
+    {
+      EventType: 'messages',
+      message: {
+        messageid: 'AUDIO123',
+        chatid: '5515992724313@s.whatsapp.net',
+        fromMe: false,
+        wasSentByApi: false,
+        isGroup: false,
+        messageType: 'AudioMessage',
+        fileURL: '',
+        text: '',
+      },
+    },
+    'loja_kairos_demo',
+  );
+  assert.ok(valid);
+  assert.equal(valid.messageId, 'AUDIO123');
+  assert.equal(valid.audioUrl, 'orkesio:audio');
+});
+
+test('parseIncomingWebhook UAZAPI aceita ImageMessage com content.caption', () => {
+  const valid = parseIncomingWebhook(
+    {
+      EventType: 'messages',
+      message: {
+        messageid: 'IMG456',
+        chatid: '5515992724313@s.whatsapp.net',
+        fromMe: false,
+        wasSentByApi: false,
+        isGroup: false,
+        messageType: 'ImageMessage',
+        fileURL: '',
+        content: { caption: 'Quanto custa esse modelo?' },
+      },
+    },
+    'loja_kairos_demo',
+  );
+  assert.ok(valid);
+  assert.equal(valid.messageId, 'IMG456');
+  assert.equal(valid.imageUrl, 'orkesio:image');
+  assert.equal(valid.text, 'Quanto custa esse modelo?');
+});

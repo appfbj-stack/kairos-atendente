@@ -10,6 +10,7 @@ import {
   type ReservationItemInput,
 } from './stockService.js';
 import {
+  downloadMediaBase64,
   sendText,
   type IncomingWhatsAppMessage,
   type WhatsAppProvider,
@@ -273,30 +274,88 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
     business_hours: String(store.business_hours ?? 'Consulte horário de atendimento'),
     catalog_url: `${config.publicAppUrl}/${store.slug}`,
   });
+  const multimodalSystemPrompt =
+    `${systemPrompt}\n\nCAPACIDADES MULTIMODAIS: Você CONSEGUE ouvir áudios e visualizar imagens, fotos e prints enviados pelo cliente no WhatsApp. Nunca diga que não consegue ouvir áudios ou ver imagens — responda diretamente ao conteúdo recebido.`;
+
+  const provider = (store.whatsapp_provider || config.whatsappProvider) as WhatsAppProvider;
+  const instanceToken = decryptSecret(store.whatsapp_token_enc as string | null);
 
   const userContentParts: any[] = [];
-  if (msg.text) {
-    userContentParts.push({ type: 'text', text: msg.text });
-  }
-  if (msg.imageUrl) {
-    userContentParts.push({ type: 'image_url', image_url: { url: msg.imageUrl } });
-    if (!msg.text) {
+  let textEmbeddedInAudio = false;
+
+  if (msg.audioUrl) {
+    const audioMedia = await downloadMediaBase64(
+      provider,
+      msg.instance,
+      msg.messageId,
+      'audio',
+      msg.audioUrl,
+      instanceToken,
+    );
+    if (audioMedia) {
+      const mimeLower = audioMedia.mimetype.toLowerCase();
+      const fmt =
+        mimeLower.includes('mpeg') || mimeLower.includes('mp3')
+          ? 'mp3'
+          : mimeLower.includes('wav')
+            ? 'wav'
+            : 'ogg';
+      userContentParts.push({
+        type: 'input_audio',
+        input_audio: { data: audioMedia.base64, format: fmt },
+      });
       userContentParts.push({
         type: 'text',
-        text: 'O cliente enviou esta imagem/print de produto. Identifique o item e consulte search_products.',
+        text: msg.text
+          ? `O cliente enviou este áudio junto com o texto: "${msg.text}". Ouça o áudio e responda naturalmente.`
+          : 'O cliente enviou este áudio no WhatsApp. Ouça atentamente o que ele falou e responda de forma natural e objetiva.',
+      });
+      textEmbeddedInAudio = true;
+    } else if (!msg.text) {
+      userContentParts.push({
+        type: 'text',
+        text: '[Não foi possível carregar este áudio agora. Peça gentilmente para o cliente reenviar o áudio ou escrever em texto.]',
       });
     }
   }
-  if (msg.audioUrl && !msg.text) {
-    userContentParts.push({
-      type: 'text',
-      text: `[Cliente enviou um áudio (${msg.audioUrl}). Se não conseguir ouvir o conteúdo, peça gentilmente para resumir em texto ou chame pause_ai se necessário.]`,
-    });
+
+  if (msg.imageUrl) {
+    const imgMedia = await downloadMediaBase64(
+      provider,
+      msg.instance,
+      msg.messageId,
+      'image',
+      msg.imageUrl,
+      instanceToken,
+    );
+    const imgDataUrl = imgMedia
+      ? `data:${imgMedia.mimetype};base64,${imgMedia.base64}`
+      : msg.imageUrl.startsWith('http') && !msg.imageUrl.toLowerCase().includes('.enc')
+        ? msg.imageUrl
+        : null;
+    if (imgDataUrl) {
+      userContentParts.push({ type: 'image_url', image_url: { url: imgDataUrl } });
+      if (!msg.text) {
+        userContentParts.push({
+          type: 'text',
+          text: 'O cliente enviou esta imagem/print no WhatsApp. Analise o que aparece na imagem e responda de acordo com o contexto da conversa (consulte search_products se for um produto).',
+        });
+      }
+    } else if (!msg.text) {
+      userContentParts.push({
+        type: 'text',
+        text: '[Não foi possível abrir esta imagem agora. Peça gentilmente para o cliente reenviar a foto.]',
+      });
+    }
+  }
+
+  if (msg.text && !textEmbeddedInAudio) {
+    userContentParts.push({ type: 'text', text: msg.text });
   }
   if (!userContentParts.length) return;
 
   const llmMessages: any[] = [
-    { role: 'system', content: systemPrompt },
+    { role: 'system', content: multimodalSystemPrompt },
     ...history.map((m) => ({ role: m.role, content: m.content })),
     {
       role: 'user',
@@ -307,8 +366,6 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
   ];
 
   let finalReply = '';
-  const provider = (store.whatsapp_provider || config.whatsappProvider) as WhatsAppProvider;
-  const instanceToken = decryptSecret(store.whatsapp_token_enc as string | null);
 
   for (let round = 0; round < 5; round++) {
     const completion = await callOpenRouter(llmMessages, AI_TOOLS);

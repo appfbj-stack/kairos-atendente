@@ -130,21 +130,31 @@ export function parseIncomingWebhook(
     const fromPhone = normalizePhoneFromJid(fromJid);
     if (!fromPhone) return null;
 
+    const messageId =
+      typeof m.messageid === 'string' && m.messageid.trim()
+        ? m.messageid.trim()
+        : typeof m.id === 'string' && m.id.trim()
+          ? m.id.trim()
+          : null;
     const text =
       (typeof m.text === 'string' && m.text.trim()) ||
       (typeof m.content === 'string' && m.content.trim()) ||
+      (typeof m.content?.caption === 'string' && m.content.caption.trim()) ||
+      (typeof m.content?.text === 'string' && m.content.text.trim()) ||
       null;
-    const msgType = String(m.messageType ?? m.type ?? '').toLowerCase();
+    const msgType = `${String(m.messageType ?? '')} ${String(m.type ?? '')} ${String(m.mediaType ?? '')}`.toLowerCase();
+    const isImage = msgType.includes('image');
+    const isAudio = msgType.includes('audio') || msgType.includes('ptt');
     const mediaUrl =
-      typeof m.fileURL === 'string'
-        ? m.fileURL
-        : typeof m.mediaUrl === 'string'
-          ? m.mediaUrl
-          : typeof m.content?.URL === 'string'
-            ? m.content.URL
+      typeof m.fileURL === 'string' && m.fileURL.trim()
+        ? m.fileURL.trim()
+        : typeof m.mediaUrl === 'string' && m.mediaUrl.trim()
+          ? m.mediaUrl.trim()
+          : typeof m.content?.URL === 'string' && m.content.URL.trim()
+            ? m.content.URL.trim()
             : null;
-    const imageUrl = msgType.includes('image') ? mediaUrl : null;
-    const audioUrl = msgType.includes('audio') || msgType.includes('ptt') ? mediaUrl : null;
+    const imageUrl = isImage ? (mediaUrl || (messageId ? 'orkesio:image' : null)) : null;
+    const audioUrl = isAudio ? (mediaUrl || (messageId ? 'orkesio:audio' : null)) : null;
     if (!text && !imageUrl && !audioUrl) return null;
 
     const instance =
@@ -164,7 +174,7 @@ export function parseIncomingWebhook(
       text,
       imageUrl,
       audioUrl,
-      messageId: typeof m.messageid === 'string' ? m.messageid : typeof m.id === 'string' ? m.id : null,
+      messageId,
     };
   }
 
@@ -764,4 +774,73 @@ export async function sendText(
     },
   ).catch(() => null);
   return Boolean(res && res.ok);
+}
+
+export interface DownloadedMedia {
+  base64: string;
+  mimetype: string;
+}
+
+function stripDataPrefix(raw: string, defaultMime: string): DownloadedMedia {
+  const m = raw.trim().match(/^data:([^;]+)(?:;[^,]*)?;base64,(.+)$/s);
+  if (m && m[1] && m[2]) {
+    return { mimetype: m[1].trim(), base64: m[2].trim() };
+  }
+  return { mimetype: defaultMime, base64: raw.trim() };
+}
+
+export async function downloadMediaBase64(
+  provider: WhatsAppProvider,
+  _instanceName: string,
+  messageId: string | null,
+  kind: 'audio' | 'image',
+  fallbackUrl?: string | null,
+  instanceToken?: string | null,
+): Promise<DownloadedMedia | null> {
+  const defaultMime = kind === 'audio' ? 'audio/mpeg' : 'image/jpeg';
+
+  if (fallbackUrl && fallbackUrl.startsWith('data:')) {
+    return stripDataPrefix(fallbackUrl, defaultMime);
+  }
+
+  if (provider === 'orkesio' && messageId) {
+    const token = resolveOrkesioToken(instanceToken);
+    if (token) {
+      const payload =
+        kind === 'audio'
+          ? { id: messageId, return_base64: true, generate_mp3: true, return_link: false, transcribe: false }
+          : { id: messageId, return_base64: true, return_link: false };
+      const res = await fetch(`${config.orkesioApiUrl}/message/download`, {
+        method: 'POST',
+        headers: orkesioHeaders(token),
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15000),
+      }).catch(() => null);
+
+      if (res && res.ok) {
+        const json = (await res.json().catch(() => ({}))) as Record<string, any>;
+        const raw = json.base64Data ?? json.base64;
+        const rawMime =
+          typeof json.mimetype === 'string' && json.mimetype.trim()
+            ? json.mimetype.trim().split(';')[0]!.trim()
+            : defaultMime;
+        if (typeof raw === 'string' && raw.trim().length > 20) {
+          return stripDataPrefix(raw, rawMime || defaultMime);
+        }
+      }
+    }
+  }
+
+  if (fallbackUrl && fallbackUrl.startsWith('http') && !fallbackUrl.toLowerCase().includes('.enc')) {
+    const res = await fetch(fallbackUrl, { signal: AbortSignal.timeout(10000) }).catch(() => null);
+    if (res && res.ok) {
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length > 0 && buf.length <= 10 * 1024 * 1024) {
+        const ct = (res.headers.get('content-type') ?? defaultMime).split(';')[0]!.trim();
+        return { base64: buf.toString('base64'), mimetype: ct || defaultMime };
+      }
+    }
+  }
+
+  return null;
 }
