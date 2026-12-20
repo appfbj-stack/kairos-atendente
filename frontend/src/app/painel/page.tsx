@@ -270,7 +270,13 @@ export default function PainelPage() {
         provider: res.provider,
       });
       setQrData(res.connected ? null : { qrBase64: res.qrBase64, qrText: res.qrText });
-      if (res.connected) notify('WhatsApp já está conectado!');
+      if (res.connected) {
+        notify('WhatsApp já está conectado!');
+      } else if (res.error) {
+        setError(res.error);
+      } else if (!res.qrBase64 && !res.qrText) {
+        setError('A sessão está iniciando. Clique em Gerar QR Code novamente em alguns segundos.');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Falha ao conectar no gateway WhatsApp.');
     } finally {
@@ -652,8 +658,8 @@ export default function PainelPage() {
                   }
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 >
-                  <option value="waha">WAHA (VPS atual)</option>
-                  <option value="evolution">Evolution API</option>
+                  <option value="evolution">Evolution API (Recomendado — Multi-lojas)</option>
+                  <option value="waha">WAHA</option>
                 </select>
               </div>
               <div>

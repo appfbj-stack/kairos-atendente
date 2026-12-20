@@ -52,8 +52,8 @@ services:
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?Defina OPENROUTER_API_KEY no .env}
       OPENROUTER_MODEL: ${OPENROUTER_MODEL:-google/gemini-2.5-flash-lite}
       OPENROUTER_FALLBACK_MODEL: ${OPENROUTER_FALLBACK_MODEL:-google/gemini-2.0-flash-001}
-      # WhatsApp Gateway (waha | evolution)
-      WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-waha}
+      # WhatsApp Gateway (evolution | waha)
+      WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-evolution}
       WAHA_API_URL: ${WAHA_API_URL:-http://host.docker.internal:8083}
       WAHA_API_KEY: ${WAHA_API_KEY:-}
       EVOLUTION_API_URL: ${EVOLUTION_API_URL:-http://evolution:8080}
@@ -93,19 +93,35 @@ services:
     networks:
       - kairos-vendedor-net
 
-  # Opcional: Evolution API dedicada (só sobe com `--profile evolution`)
+  # Evolution API dedicada e isolada (multi-lojas, QR Code por instância)
   evolution:
     image: atendai/evolution-api:v2.2.3
     container_name: kairos-vendedor-evolution
-    profiles: ["evolution"]
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
     environment:
-      SERVER_URL: ${EVOLUTION_PUBLIC_URL:-http://127.0.0.1:3253}
-      AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY:-change_me_evolution_key}
-      DATABASE_ENABLED: "false"
+      SERVER_URL: ${EVOLUTION_PUBLIC_URL:-http://evolution:8080}
+      AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY:?Defina EVOLUTION_API_KEY no .env}
+      DATABASE_ENABLED: "true"
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://${POSTGRES_USER:-vendedor}:${POSTGRES_PASSWORD}@postgres:5432/evolution_db?schema=public
+      DATABASE_CONNECTION_CLIENT_NAME: evolution_exchange
+      DATABASE_SAVE_DATA_INSTANCE: "true"
+      DATABASE_SAVE_DATA_NEW_MESSAGE: "false"
+      DATABASE_SAVE_MESSAGE_UPDATE: "false"
+      DATABASE_SAVE_DATA_CONTACTS: "false"
+      DATABASE_SAVE_DATA_CHATS: "false"
+      DATABASE_SAVE_DATA_LABELS: "false"
+      DATABASE_SAVE_DATA_HISTORIC: "false"
       CACHE_REDIS_ENABLED: "false"
-      WEBHOOK_GLOBAL_ENABLED: "true"
-      WEBHOOK_GLOBAL_URL: http://backend:3251/api/webhooks/whatsapp
+      CACHE_LOCAL_ENABLED: "true"
+      DEL_INSTANCE: "false"
+      QRCODE_LIMIT: "30"
+      CONFIG_SESSION_PHONE_CLIENT: "Kairos Atendente"
+      CONFIG_SESSION_PHONE_NAME: "Chrome"
+      WEBHOOK_GLOBAL_ENABLED: "false"
     ports:
       - "127.0.0.1:3253:8080"
     volumes:

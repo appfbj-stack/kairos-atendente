@@ -242,6 +242,7 @@ export const api = {
         status: string;
         qrBase64: string | null;
         qrText: string | null;
+        error?: string | null;
       }>('POST', '/api/store/whatsapp/qr'),
     whatsappStatus: () =>
       apiRequest<{

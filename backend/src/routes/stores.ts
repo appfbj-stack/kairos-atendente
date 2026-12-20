@@ -122,9 +122,13 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
     const row = res.rows[0];
     const provider = (row.whatsapp_provider || config.whatsappProvider) as WhatsAppProvider;
     const instanceName = row.evolution_instance || `loja_${String(row.slug).replace(/-/g, '_')}`;
+    const webhookBase =
+      provider === 'evolution' && config.evolutionApiUrl.includes('evolution:')
+        ? `http://backend:${config.port}`
+        : config.publicAppUrl;
     const webhookUrl = config.webhookSecret
-      ? `${config.publicAppUrl}/api/webhooks/whatsapp?secret=${encodeURIComponent(config.webhookSecret)}`
-      : `${config.publicAppUrl}/api/webhooks/whatsapp`;
+      ? `${webhookBase}/api/webhooks/whatsapp?secret=${encodeURIComponent(config.webhookSecret)}`
+      : `${webhookBase}/api/webhooks/whatsapp`;
 
     const qr = await ensureSessionAndGetQr(provider, instanceName, webhookUrl);
     return reply.send({ provider, instance: instanceName, ...qr });

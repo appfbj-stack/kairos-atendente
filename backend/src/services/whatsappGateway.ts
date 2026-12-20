@@ -19,6 +19,7 @@ export interface QrResult {
   status: string;
   qrBase64: string | null;
   qrText: string | null;
+  error?: string | null;
 }
 
 export interface ConnectionStatusResult {
@@ -144,6 +145,18 @@ function evolutionHeaders(): Record<string, string> {
   return h;
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function normalizeQrBase64(val: unknown): string | null {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('data:image/')) return trimmed;
+  return `data:image/png;base64,${trimmed}`;
+}
+
 export async function ensureSessionAndGetQr(
   provider: WhatsAppProvider,
   instanceName: string,
@@ -163,18 +176,39 @@ export async function ensureSessionAndGetQr(
       method: 'POST',
       headers: wahaHeaders(),
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(8000),
     }).catch(() => null);
 
-    if (startRes && startRes.ok) {
+    if (!startRes) {
+      return {
+        connected: false,
+        status: 'ERROR',
+        qrBase64: null,
+        qrText: null,
+        error: 'Gateway WAHA inacessível. Recomenda-se usar Evolution API nas configurações da loja.',
+      };
+    }
+
+    if (startRes.status === 422) {
+      return {
+        connected: false,
+        status: 'ERROR',
+        qrBase64: null,
+        qrText: null,
+        error: 'WAHA Core aceita apenas 1 sessão. Troque o Gateway WhatsApp para Evolution API na aba Minha Loja.',
+      };
+    }
+
+    if (startRes.ok) {
       const data = (await startRes.json().catch(() => ({}))) as Record<string, any>;
       if (data.status === 'WORKING') {
-        return { connected: true, status: 'WORKING', qrBase64: null, qrText: null };
+        return { connected: true, status: 'WORKING', qrBase64: null, qrText: null, error: null };
       }
     }
 
     const qrRes = await fetch(
       `${config.wahaApiUrl}/api/${encodeURIComponent(instanceName)}/auth/qr?format=image`,
-      { headers: wahaHeaders() },
+      { headers: wahaHeaders(), signal: AbortSignal.timeout(8000) },
     ).catch(() => null);
 
     if (qrRes && qrRes.ok) {
@@ -186,21 +220,41 @@ export async function ensureSessionAndGetQr(
           status: 'SCAN_QR_CODE',
           qrBase64: `data:${ct};base64,${buf.toString('base64')}`,
           qrText: null,
+          error: null,
         };
       }
       const json = (await qrRes.json().catch(() => ({}))) as Record<string, any>;
       return {
         connected: false,
         status: 'SCAN_QR_CODE',
-        qrBase64: typeof json.data === 'string' ? json.data : null,
+        qrBase64: normalizeQrBase64(json.data),
         qrText: typeof json.value === 'string' ? json.value : null,
+        error: null,
       };
     }
 
-    return { connected: false, status: 'STARTING', qrBase64: null, qrText: null };
+    return {
+      connected: false,
+      status: 'STARTING',
+      qrBase64: null,
+      qrText: null,
+      error: 'A sessão WAHA está iniciando. Clique em Gerar QR Code novamente em alguns segundos.',
+    };
   }
 
   // ---- Evolution API ----
+  const stateRes = await fetch(
+    `${config.evolutionApiUrl}/instance/connectionState/${encodeURIComponent(instanceName)}`,
+    { headers: evolutionHeaders(), signal: AbortSignal.timeout(5000) },
+  ).catch(() => null);
+
+  if (stateRes && stateRes.ok) {
+    const stateJson = (await stateRes.json().catch(() => ({}))) as Record<string, any>;
+    if (stateJson.instance?.state === 'open') {
+      return { connected: true, status: 'open', qrBase64: null, qrText: null, error: null };
+    }
+  }
+
   const createRes = await fetch(`${config.evolutionApiUrl}/instance/create`, {
     method: 'POST',
     headers: evolutionHeaders(),
@@ -209,39 +263,100 @@ export async function ensureSessionAndGetQr(
       qrcode: true,
       integration: 'WHATSAPP-BAILEYS',
       webhook: webhookUrl
-        ? { url: webhookUrl, byEvents: false, events: ['MESSAGES_UPSERT'] }
+        ? { url: webhookUrl, byEvents: false, base64: true, events: ['MESSAGES_UPSERT'] }
         : undefined,
     }),
+    signal: AbortSignal.timeout(8000),
   }).catch(() => null);
 
-  if (createRes && createRes.ok) {
-    const json = (await createRes.json().catch(() => ({}))) as Record<string, any>;
-    const qrBase64 = typeof json.qrcode?.base64 === 'string' ? json.qrcode.base64 : null;
-    const qrText = typeof json.qrcode?.code === 'string' ? json.qrcode.code : null;
-    if (qrBase64 || qrText) {
-      return { connected: false, status: 'SCAN_QR_CODE', qrBase64, qrText };
-    }
-  }
-
-  const connectRes = await fetch(
-    `${config.evolutionApiUrl}/instance/connect/${encodeURIComponent(instanceName)}`,
-    { headers: evolutionHeaders() },
-  ).catch(() => null);
-
-  if (connectRes && connectRes.ok) {
-    const json = (await connectRes.json().catch(() => ({}))) as Record<string, any>;
-    if (json.instance?.state === 'open') {
-      return { connected: true, status: 'open', qrBase64: null, qrText: null };
-    }
+  if (!createRes) {
     return {
       connected: false,
-      status: String(json.instance?.state ?? 'SCAN_QR_CODE'),
-      qrBase64: typeof json.base64 === 'string' ? json.base64 : null,
-      qrText: typeof json.code === 'string' ? json.code : null,
+      status: 'ERROR',
+      qrBase64: null,
+      qrText: null,
+      error: 'Gateway Evolution API inacessível. Verifique se o serviço está ativo.',
     };
   }
 
-  return { connected: false, status: 'DISCONNECTED', qrBase64: null, qrText: null };
+  if (createRes.status === 401) {
+    return {
+      connected: false,
+      status: 'ERROR',
+      qrBase64: null,
+      qrText: null,
+      error: 'Chave de autenticação do gateway WhatsApp inválida.',
+    };
+  }
+
+  if (createRes.ok) {
+    const json = (await createRes.json().catch(() => ({}))) as Record<string, any>;
+    const qrBase64 = normalizeQrBase64(json.qrcode?.base64 ?? json.base64);
+    const qrText =
+      typeof json.qrcode?.code === 'string'
+        ? json.qrcode.code
+        : typeof json.code === 'string'
+          ? json.code
+          : null;
+    if (qrBase64 || qrText) {
+      return { connected: false, status: 'SCAN_QR_CODE', qrBase64, qrText, error: null };
+    }
+  } else if ((createRes.status === 403 || createRes.status === 409) && webhookUrl) {
+    await fetch(`${config.evolutionApiUrl}/webhook/set/${encodeURIComponent(instanceName)}`, {
+      method: 'POST',
+      headers: evolutionHeaders(),
+      body: JSON.stringify({
+        webhook: {
+          enabled: true,
+          url: webhookUrl,
+          webhookByEvents: false,
+          webhookBase64: true,
+          events: ['MESSAGES_UPSERT'],
+        },
+      }),
+      signal: AbortSignal.timeout(6000),
+    }).catch(() => null);
+  }
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) await sleep(1500);
+
+    const connectRes = await fetch(
+      `${config.evolutionApiUrl}/instance/connect/${encodeURIComponent(instanceName)}`,
+      { headers: evolutionHeaders(), signal: AbortSignal.timeout(8000) },
+    ).catch(() => null);
+
+    if (connectRes && connectRes.ok) {
+      const json = (await connectRes.json().catch(() => ({}))) as Record<string, any>;
+      if (json.instance?.state === 'open') {
+        return { connected: true, status: 'open', qrBase64: null, qrText: null, error: null };
+      }
+      const qrBase64 = normalizeQrBase64(json.base64 ?? json.qrcode?.base64);
+      const qrText =
+        typeof json.code === 'string'
+          ? json.code
+          : typeof json.qrcode?.code === 'string'
+            ? json.qrcode.code
+            : null;
+      if (qrBase64 || qrText) {
+        return {
+          connected: false,
+          status: String(json.instance?.state ?? 'SCAN_QR_CODE'),
+          qrBase64,
+          qrText,
+          error: null,
+        };
+      }
+    }
+  }
+
+  return {
+    connected: false,
+    status: 'STARTING',
+    qrBase64: null,
+    qrText: null,
+    error: 'A sessão WhatsApp está iniciando. Clique em Gerar QR Code novamente em 5 segundos.',
+  };
 }
 
 export async function getConnectionStatus(
@@ -251,7 +366,7 @@ export async function getConnectionStatus(
   if (provider === 'waha') {
     const res = await fetch(
       `${config.wahaApiUrl}/api/sessions/${encodeURIComponent(instanceName)}`,
-      { headers: wahaHeaders() },
+      { headers: wahaHeaders(), signal: AbortSignal.timeout(6000) },
     ).catch(() => null);
     if (!res || !res.ok) {
       return { connected: false, status: 'DISCONNECTED', phone: null };
@@ -268,7 +383,7 @@ export async function getConnectionStatus(
 
   const res = await fetch(
     `${config.evolutionApiUrl}/instance/connectionState/${encodeURIComponent(instanceName)}`,
-    { headers: evolutionHeaders() },
+    { headers: evolutionHeaders(), signal: AbortSignal.timeout(6000) },
   ).catch(() => null);
   if (!res || !res.ok) {
     return { connected: false, status: 'DISCONNECTED', phone: null };
@@ -296,6 +411,7 @@ export async function sendText(
         chatId: `${cleanPhone}@c.us`,
         text,
       }),
+      signal: AbortSignal.timeout(6000),
     }).catch(() => null);
     return Boolean(res && res.ok);
   }
@@ -309,6 +425,7 @@ export async function sendText(
         number: cleanPhone,
         text,
       }),
+      signal: AbortSignal.timeout(6000),
     },
   ).catch(() => null);
   return Boolean(res && res.ok);

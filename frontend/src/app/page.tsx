@@ -27,6 +27,7 @@ const FALLBACK_NICHES: NicheTemplate[] = [
   { niche: 'autopecas', display_name: 'Auto Peças & Acessórios', icon: 'car', variation_hint: '5W30, 60Ah, Aro 15' },
   { niche: 'suplementos', display_name: 'Suplementos & Naturais', icon: 'dumbbell', variation_hint: '900g, 300g, 60 cáps' },
   { niche: 'recepcao', display_name: 'Atendimento Simples / Triagem', icon: 'message-circle', variation_hint: 'Primeiro atendimento / Triagem' },
+  { niche: 'tecnologia', display_name: 'Tecnologia, Apps & Plataformas', icon: 'cpu', variation_hint: 'App, Plataforma, Site, Automação' },
   { niche: 'geral', display_name: 'Varejo & Comércio Geral', icon: 'store', variation_hint: 'Modelo / Tamanho / Cor' },
 ];
 
