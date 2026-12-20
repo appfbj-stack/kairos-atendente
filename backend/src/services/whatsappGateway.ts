@@ -541,13 +541,20 @@ export async function ensureSessionAndGetQr(
     }
 
     if (startRes.status === 422) {
-      return {
-        connected: false,
-        status: 'ERROR',
-        qrBase64: null,
-        qrText: null,
-        error: 'WAHA Core aceita apenas 1 sessão. Troque o Gateway WhatsApp para Evolution API na aba Minha Loja.',
-      };
+      // 422 aqui = "a sessão JÁ existe (ou já está started)" — NÃO é limite de
+      // sessões do WAHA Core. Conferido contra o WAHA 2026.11.1:
+      //   POST /api/sessions/start -> 422 {"Session 'x' is already started."}
+      // A sessão continua válida; o que falta é o pareamento. Segue para o QR.
+      const existingRes = await fetch(
+        `${config.wahaApiUrl}/api/sessions/${encodeURIComponent(instanceName)}`,
+        { headers: wahaHeaders(), signal: AbortSignal.timeout(6000) },
+      ).catch(() => null);
+      if (existingRes && existingRes.ok) {
+        const existing = (await existingRes.json().catch(() => ({}))) as Record<string, any>;
+        if (existing.status === 'WORKING') {
+          return { connected: true, status: 'WORKING', qrBase64: null, qrText: null, error: null };
+        }
+      }
     }
 
     if (startRes.ok) {
