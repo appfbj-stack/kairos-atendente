@@ -162,9 +162,16 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ provider, instance: instanceName, ...status });
   });
 
-  /** Consumo de tokens e custo estimado de IA da loja (modo liberado por enquanto) */
+  /** Consumo de tokens, custo estimado e franquia mensal da loja */
   app.get('/api/store/usage', { preHandler: requireAuth }, async (req, reply) => {
-    const [aggRes, recentRes] = await Promise.all([
+    const [storeRes, aggRes, recentRes] = await Promise.all([
+      pool.query(
+        `SELECT plan_slug, monthly_message_limit, messages_used_cycle, is_unlimited, plan_status, plan_period_end
+         FROM stores
+         WHERE id = $1
+         LIMIT 1`,
+        [req.auth!.storeId],
+      ),
       pool.query(
         `SELECT
            COUNT(*) FILTER (WHERE created_at >= DATE_TRUNC('day', NOW() AT TIME ZONE 'America/Sao_Paulo') AT TIME ZONE 'America/Sao_Paulo')::int AS today_calls,
@@ -197,12 +204,27 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
       ),
     ]);
 
+    const sRow = storeRes.rows[0] ?? {};
+    const isUnlimited = Boolean(sRow.is_unlimited);
+    const messagesUsed = Number(sRow.messages_used_cycle) || 0;
+    const messageLimit = isUnlimited ? null : (Number(sRow.monthly_message_limit) || 0);
+    const remainingMessages = isUnlimited ? null : Math.max(0, (messageLimit ?? 0) - messagesUsed);
+
     const r = aggRes.rows[0] ?? {};
     return reply.send({
-      limitMode: 'unlimited',
+      limitMode: isUnlimited ? 'unlimited' : 'capped',
       activeModel: config.openRouterModel,
       fallbackModel: config.openRouterFallbackModel,
       usdToBrl: 5.8,
+      plan: {
+        slug: String(sRow.plan_slug || (isUnlimited ? 'ilimitado' : 'trial')),
+        isUnlimited,
+        status: String(sRow.plan_status || 'active'),
+        messagesUsed,
+        messageLimit,
+        remainingMessages,
+        periodEnd: sRow.plan_period_end ?? null,
+      },
       today: {
         calls: Number(r.today_calls) || 0,
         promptTokens: Number(r.today_prompt_tokens) || 0,

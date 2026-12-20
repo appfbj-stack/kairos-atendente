@@ -109,11 +109,43 @@ export interface UsageLogRow {
   created_at: string;
 }
 
+export interface PlanCatalogItem {
+  slug: 'basico' | 'pro' | 'escala';
+  name: string;
+  tagline: string;
+  priceMonthly: number;
+  priceCents: number;
+  messagesPerMonth: number;
+  popular: boolean;
+  badge: string;
+  features: string[];
+  checkoutUrl: string | null;
+  caktoConfigured: boolean;
+}
+
+export interface PlansResponse {
+  provider: 'cakto';
+  trialMessages: number;
+  salesWhatsappPhone: string;
+  plans: PlanCatalogItem[];
+}
+
+export interface StorePlanState {
+  slug: string;
+  isUnlimited: boolean;
+  status: string;
+  messagesUsed: number;
+  messageLimit: number | null;
+  remainingMessages: number | null;
+  periodEnd: string | null;
+}
+
 export interface StoreUsageResponse {
-  limitMode: 'unlimited' | string;
+  limitMode: 'unlimited' | 'capped' | string;
   activeModel: string;
   fallbackModel: string;
   usdToBrl: number;
+  plan?: StorePlanState;
   today: UsageBucket;
   month: UsageBucket;
   allTime: UsageBucket;
@@ -142,6 +174,12 @@ export interface AdminStoreRow {
   evolution_instance: string | null;
   pix_provider: string;
   ai_enabled: boolean;
+  plan_slug?: string;
+  monthly_message_limit?: number | null;
+  messages_used_cycle?: number;
+  is_unlimited?: boolean;
+  plan_status?: string;
+  plan_period_end?: string | null;
   products_count: number;
   orders_count: number;
   created_at: string;
@@ -245,6 +283,7 @@ async function apiRequest<T>(
 
 export const api = {
   niches: () => apiRequest<{ niches: NicheTemplate[] }>('GET', '/api/niches', undefined, false),
+  plans: () => apiRequest<PlansResponse>('GET', '/api/plans', undefined, true),
 
   auth: {
     register: (payload: {
@@ -329,6 +368,20 @@ export const api = {
         'PATCH',
         `/api/admin/stores/${encodeURIComponent(id)}/ai`,
         { aiEnabled },
+      ),
+    updateStorePlan: (
+      id: string,
+      payload: {
+        planSlug?: 'trial' | 'basico' | 'pro' | 'escala' | 'ilimitado';
+        isUnlimited?: boolean;
+        monthlyMessageLimit?: number | null;
+        resetCycle?: boolean;
+      },
+    ) =>
+      apiRequest<{ store: Partial<AdminStoreRow> }>(
+        'PATCH',
+        `/api/admin/stores/${encodeURIComponent(id)}/plan`,
+        payload,
       ),
     deleteStore: (id: string) =>
       apiRequest<{ ok: boolean }>('DELETE', `/api/admin/stores/${encodeURIComponent(id)}`),

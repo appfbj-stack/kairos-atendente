@@ -139,6 +139,20 @@ export default function SuperAdminPage() {
     notify(next ? `IA ativada para ${store.name}` : `IA pausada para ${store.name}`);
   };
 
+  const handleUpdatePlan = async (
+    store: AdminStoreRow,
+    planSlug: 'trial' | 'basico' | 'pro' | 'escala' | 'ilimitado',
+    resetCycle = false,
+  ) => {
+    try {
+      const res = await api.admin.updateStorePlan(store.id, { planSlug, resetCycle });
+      setStores((prev) => prev.map((s) => (s.id === store.id ? { ...s, ...res.store } : s)));
+      notify(resetCycle ? `Ciclo zerado para ${store.name}` : `Plano de ${store.name} atualizado para ${planSlug}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao atualizar plano da loja.');
+    }
+  };
+
   const handleDeleteStore = async (store: AdminStoreRow) => {
     if (!window.confirm(`Excluir permanentemente a loja "${store.name}" e todos os seus dados?`)) return;
     try {
@@ -366,6 +380,7 @@ export default function SuperAdminPage() {
                 <tr>
                   <th className="px-4 py-3">Loja</th>
                   <th className="px-4 py-3">Nicho</th>
+                  <th className="px-4 py-3">Plano / Limite</th>
                   <th className="px-4 py-3">Dono / WhatsApp</th>
                   <th className="px-4 py-3">Itens / Pedidos</th>
                   <th className="px-4 py-3">IA</th>
@@ -380,6 +395,46 @@ export default function SuperAdminPage() {
                       <p className="text-xs text-slate-500">/{s.slug}</p>
                     </td>
                     <td className="px-4 py-3 text-xs uppercase font-semibold">{s.niche}</td>
+                    <td className="px-4 py-3 text-xs space-y-1">
+                      <select
+                        value={s.is_unlimited ? 'ilimitado' : (s.plan_slug || 'trial')}
+                        onChange={(e) =>
+                          void handleUpdatePlan(
+                            s,
+                            e.target.value as 'trial' | 'basico' | 'pro' | 'escala' | 'ilimitado',
+                          )
+                        }
+                        className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-bold"
+                      >
+                        <option value="ilimitado">Ilimitado (Master)</option>
+                        <option value="trial">Trial (30 msgs)</option>
+                        <option value="basico">Básico (1.000 msgs)</option>
+                        <option value="pro">Pro (1.600 msgs)</option>
+                        <option value="escala">Escala (3.000 msgs)</option>
+                      </select>
+                      <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                        <span>
+                          {s.is_unlimited
+                            ? `${s.messages_used_cycle ?? 0} msgs (∞)`
+                            : `${s.messages_used_cycle ?? 0}/${s.monthly_message_limit ?? 0} msgs`}
+                        </span>
+                        {!s.is_unlimited && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleUpdatePlan(
+                                s,
+                                (s.plan_slug || 'trial') as 'trial' | 'basico' | 'pro' | 'escala' | 'ilimitado',
+                                true,
+                              )
+                            }
+                            className="text-teal-600 font-bold hover:underline"
+                          >
+                            Zerar
+                          </button>
+                        )}
+                      </div>
+                    </td>
                     <td className="px-4 py-3 text-xs">
                       <p>{s.owner_email || '—'}</p>
                       <p className="text-slate-500">{s.owner_phone}</p>

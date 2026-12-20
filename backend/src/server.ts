@@ -7,6 +7,7 @@ import { checkDbHealth, pool } from './db/pool.js';
 import { startReservationExpiryCron } from './jobs/reservationExpiryCron.js';
 import { adminRoutes } from './routes/admin.js';
 import { authRoutes } from './routes/auth.js';
+import { caktoRoutes } from './routes/cakto.js';
 import { orderRoutes } from './routes/orders.js';
 import { productRoutes } from './routes/products.js';
 import { publicCatalogRoutes } from './routes/publicCatalog.js';
@@ -19,6 +20,16 @@ export async function buildServer() {
   await app.register(helmet, { contentSecurityPolicy: false });
   await app.register(cors, { origin: true, credentials: true });
   await app.register(rateLimit, { max: 120, timeWindow: '1 minute' });
+
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
+    (req as unknown as { rawBody?: string }).rawBody = typeof body === 'string' ? body : String(body);
+    try {
+      const parsed = typeof body === 'string' && body.length > 0 ? JSON.parse(body) : {};
+      done(null, parsed);
+    } catch (err) {
+      done(err as Error, undefined);
+    }
+  });
 
   app.get('/health', async (_req, reply) => {
     const dbOk = await checkDbHealth();
@@ -33,6 +44,7 @@ export async function buildServer() {
 
   await app.register(authRoutes);
   await app.register(adminRoutes);
+  await app.register(caktoRoutes);
   await app.register(storeRoutes);
   await app.register(productRoutes);
   await app.register(orderRoutes);

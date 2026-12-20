@@ -11,6 +11,21 @@ const toggleUserStatusSchema = z.object({
   active: z.boolean(),
 });
 
+const updateStorePlanSchema = z.object({
+  planSlug: z.enum(['trial', 'basico', 'pro', 'escala', 'ilimitado']).optional(),
+  isUnlimited: z.boolean().optional(),
+  monthlyMessageLimit: z.number().int().min(0).max(1_000_000).nullable().optional(),
+  resetCycle: z.boolean().optional(),
+});
+
+const PLAN_DEFAULT_LIMITS: Record<string, number | null> = {
+  trial: 30,
+  basico: 1000,
+  pro: 1600,
+  escala: 3000,
+  ilimitado: null,
+};
+
 export async function adminRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/admin/overview', { preHandler: requireSuperAdmin }, async (_req, reply) => {
     const [storesRes, usersRes, prodsRes, ordersRes, convsRes] = await Promise.all([
@@ -58,6 +73,12 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         s.evolution_instance,
         s.pix_provider,
         s.ai_enabled,
+        s.plan_slug,
+        s.monthly_message_limit,
+        s.messages_used_cycle,
+        s.is_unlimited,
+        s.plan_status,
+        s.plan_period_end,
         s.created_at,
         (SELECT u.email FROM store_users u WHERE u.store_id = s.id ORDER BY u.created_at ASC LIMIT 1) AS owner_email,
         (SELECT COUNT(*)::int FROM products p WHERE p.store_id = s.id) AS products_count,
@@ -78,6 +99,62 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const res = await pool.query(
       `UPDATE stores SET ai_enabled = $1, updated_at = NOW() WHERE id = $2 RETURNING id, ai_enabled`,
       [parsed.data.aiEnabled, id],
+    );
+    if (!res.rows.length) {
+      return reply.code(404).send({ error: 'not_found', message: 'Loja não encontrada.' });
+    }
+    return reply.send({ store: res.rows[0] });
+  });
+
+  app.patch('/api/admin/stores/:id/plan', { preHandler: requireSuperAdmin }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const parsed = updateStorePlanSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'validation_error', details: parsed.error.flatten() });
+    }
+    const d = parsed.data;
+    const fields: string[] = [];
+    const values: unknown[] = [];
+    let idx = 1;
+
+    if (d.planSlug !== undefined) {
+      fields.push(`plan_slug = $${idx++}`);
+      values.push(d.planSlug);
+      if (d.isUnlimited === undefined) {
+        fields.push(`is_unlimited = $${idx++}`);
+        values.push(d.planSlug === 'ilimitado');
+      }
+      if (d.monthlyMessageLimit === undefined) {
+        fields.push(`monthly_message_limit = $${idx++}`);
+        values.push(PLAN_DEFAULT_LIMITS[d.planSlug] ?? 30);
+      }
+      fields.push(`plan_status = 'active'`);
+      fields.push(`limit_notified_at = NULL`);
+    }
+    if (d.isUnlimited !== undefined) {
+      fields.push(`is_unlimited = $${idx++}`);
+      values.push(d.isUnlimited);
+    }
+    if (d.monthlyMessageLimit !== undefined) {
+      fields.push(`monthly_message_limit = $${idx++}`);
+      values.push(d.monthlyMessageLimit);
+    }
+    if (d.resetCycle) {
+      fields.push(`messages_used_cycle = 0`);
+      fields.push(`plan_status = 'active'`);
+      fields.push(`limit_notified_at = NULL`);
+      fields.push(`ai_enabled = TRUE`);
+    }
+    if (!fields.length) {
+      return reply.code(400).send({ error: 'empty_update', message: 'Nenhuma alteração enviada.' });
+    }
+    fields.push(`updated_at = NOW()`);
+    values.push(id);
+
+    const res = await pool.query(
+      `UPDATE stores SET ${fields.join(', ')} WHERE id = $${idx}
+       RETURNING id, plan_slug, monthly_message_limit, messages_used_cycle, is_unlimited, plan_status, plan_period_end, ai_enabled`,
+      values,
     );
     if (!res.rows.length) {
       return reply.code(404).send({ error: 'not_found', message: 'Loja não encontrada.' });

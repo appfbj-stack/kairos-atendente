@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { estimateCostUsd, renderNichePrompt } from '../services/aiAgent.js';
+import {
+  checkStoreMessageAllowance,
+  getAtendentePlansCatalog,
+  parseCaktoEvent,
+  resolvePlanFromCaktoEvent,
+  verifyCaktoAuth,
+} from '../services/caktoService.js';
 import { createDynamicPix, parsePixWebhook } from '../services/pixProvider.js';
 import { calculateDeliveryFee } from '../services/stockService.js';
 import { normalizePhoneFromJid, parseIncomingWebhook } from '../services/whatsappGateway.js';
@@ -272,4 +279,59 @@ test('parseIncomingWebhook UAZAPI aceita ImageMessage com content.caption', () =
   assert.equal(valid.messageId, 'IMG456');
   assert.equal(valid.imageUrl, 'orkesio:image');
   assert.equal(valid.text, 'Quanto custa esse modelo?');
+});
+
+test('verifyCaktoAuth valida HMAC-SHA256, shared secret e fail-closed sem secret', async () => {
+  const crypto = await import('node:crypto');
+  const raw = '{"event":"purchase_approved","data":{"amount":79.47}}';
+  const secret = 'cakto_segredo_teste_123';
+  const ts = String(Math.floor(Date.now() / 1000));
+  const sig = `v1=${crypto.createHmac('sha256', secret).update(`${ts}.${raw}`).digest('hex')}`;
+
+  assert.equal(verifyCaktoAuth(raw, {}, {}, undefined, '').valid, false);
+  assert.equal(
+    verifyCaktoAuth(raw, { 'x-cakto-signature': sig, 'x-cakto-timestamp': ts }, {}, undefined, secret).valid,
+    true,
+  );
+  assert.equal(
+    verifyCaktoAuth(raw, { 'x-cakto-signature': 'v1=bad', 'x-cakto-timestamp': ts }, {}, undefined, secret).valid,
+    false,
+  );
+  assert.equal(
+    verifyCaktoAuth(raw, {}, { secret }, undefined, secret).valid,
+    true,
+  );
+});
+
+test('parseCaktoEvent e resolvePlanFromCaktoEvent casam os 3 planos (49,47 / 79,47 / 120,00)', () => {
+  const catalog = getAtendentePlansCatalog({});
+  for (const [amount, expectedSlug, expectedMsgs] of [
+    [49.47, 'basico', 1000],
+    [79.47, 'pro', 1600],
+    [120.0, 'escala', 3000],
+  ] as const) {
+    const body = { event: 'purchase_approved', data: { id: `evt_${amount}`, amount, customer: { email: 'loja@teste.com' } } };
+    const ev = parseCaktoEvent(JSON.stringify(body), body);
+    assert.ok(ev);
+    assert.equal(ev.action, 'activate');
+    const matched = resolvePlanFromCaktoEvent(catalog, ev);
+    assert.ok(matched);
+    assert.equal(matched.slug, expectedSlug);
+    assert.equal(matched.messagesPerMonth, expectedMsgs);
+  }
+});
+
+test('checkStoreMessageAllowance respeita modo ilimitado e trava rigorosamente no limite', () => {
+  assert.deepEqual(
+    checkStoreMessageAllowance({ is_unlimited: true, monthly_message_limit: 0, messages_used_cycle: 99999 }),
+    { allowed: true, remaining: null },
+  );
+  assert.deepEqual(
+    checkStoreMessageAllowance({ is_unlimited: false, plan_status: 'active', monthly_message_limit: 1000, messages_used_cycle: 999 }),
+    { allowed: true, remaining: 1 },
+  );
+  assert.deepEqual(
+    checkStoreMessageAllowance({ is_unlimited: false, plan_status: 'active', monthly_message_limit: 1000, messages_used_cycle: 1000 }),
+    { allowed: false, reason: 'limit_reached', remaining: 0 },
+  );
 });

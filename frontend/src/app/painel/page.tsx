@@ -35,6 +35,7 @@ import {
   type DeliveryFeeConfig,
   type NicheTemplate,
   type Order,
+  type PlanCatalogItem,
   type Product,
   type ProductVariation,
   type Store,
@@ -60,6 +61,8 @@ export default function PainelPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [usage, setUsage] = useState<StoreUsageResponse | null>(null);
+  const [plans, setPlans] = useState<PlanCatalogItem[]>([]);
+  const [salesPhone, setSalesPhone] = useState('5515991522240');
   const [loadingUsage, setLoadingUsage] = useState(false);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [toast, setToast] = useState<string | null>(null);
@@ -149,13 +152,14 @@ export default function PainelPage() {
   const loadAll = useCallback(async () => {
     setError(null);
     try {
-      const [nichesRes, storeRes, prodsRes, ordsRes, convsRes, usageRes] = await Promise.all([
+      const [nichesRes, storeRes, prodsRes, ordsRes, convsRes, usageRes, plansRes] = await Promise.all([
         api.niches().catch(() => ({ niches: [] })),
         api.store.get(),
         api.products.list(),
         api.orders.list(),
         api.conversations.list(),
         api.store.usage().catch(() => null),
+        api.plans().catch(() => null),
       ]);
       setNiches(nichesRes.niches);
       setStore(storeRes.store);
@@ -164,6 +168,10 @@ export default function PainelPage() {
       setOrders(ordsRes.orders);
       setConversations(convsRes.conversations);
       if (usageRes) setUsage(usageRes);
+      if (plansRes) {
+        setPlans(plansRes.plans);
+        if (plansRes.salesWhatsappPhone) setSalesPhone(plansRes.salesWhatsappPhone);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro ao carregar painel.';
       if (msg.toLowerCase().includes('token') || msg.toLowerCase().includes('sessão')) {
@@ -416,6 +424,12 @@ export default function PainelPage() {
     const allTime = usage?.allTime ?? { calls: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, costUsd: 0 };
     const avgTokens = allTime.calls > 0 ? Math.round(allTime.totalTokens / allTime.calls) : 0;
     const estCost1kUsd = allTime.calls > 0 ? (allTime.costUsd / allTime.calls) * 1000 : 0.00018 * 1000;
+    const planState = usage?.plan;
+    const isUnlimited = planState ? planState.isUnlimited : true;
+    const usedCycle = planState?.messagesUsed ?? 0;
+    const limitCycle = planState?.messageLimit ?? null;
+    const pctUsed = !isUnlimited && limitCycle && limitCycle > 0 ? Math.min(100, Math.round((usedCycle / limitCycle) * 100)) : 0;
+    const isLimitReached = !isUnlimited && limitCycle !== null && usedCycle >= limitCycle;
 
     return (
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4 shadow-sm text-left">
@@ -423,9 +437,21 @@ export default function PainelPage() {
           <div className="flex flex-wrap items-center gap-2">
             <Bot className="w-4 h-4 text-teal-600 dark:text-teal-400" />
             <h3 className="font-extrabold text-sm sm:text-base">Consumo de Tokens &amp; IA</h3>
-            <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 text-[10px] font-bold">
-              Liberado (sem limite)
-            </span>
+            {isUnlimited ? (
+              <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 text-[10px] font-bold">
+                Ilimitado (Conta Master)
+              </span>
+            ) : (
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                  isLimitReached
+                    ? 'bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200'
+                    : 'bg-teal-100 text-teal-800 dark:bg-teal-900/50 dark:text-teal-200'
+                }`}
+              >
+                Plano {planState?.slug || 'trial'} • {usedCycle.toLocaleString('pt-BR')} / {(limitCycle ?? 0).toLocaleString('pt-BR')} msgs
+              </span>
+            )}
             {usage?.activeModel && (
               <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-mono">
                 {usage.activeModel}
@@ -442,6 +468,30 @@ export default function PainelPage() {
             <span>Atualizar</span>
           </button>
         </div>
+
+        {!isUnlimited && limitCycle !== null && (
+          <div className="space-y-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5">
+            <div className="flex items-center justify-between text-xs font-bold">
+              <span>Franquia de mensagens do ciclo</span>
+              <span className={isLimitReached ? 'text-rose-600' : 'text-teal-700 dark:text-teal-400'}>
+                {pctUsed}% usado ({Math.max(0, limitCycle - usedCycle).toLocaleString('pt-BR')} restantes)
+              </span>
+            </div>
+            <div className="w-full h-2.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  isLimitReached ? 'bg-rose-600' : pctUsed >= 80 ? 'bg-amber-500' : 'bg-teal-600'
+                }`}
+                style={{ width: `${pctUsed}%` }}
+              />
+            </div>
+            {isLimitReached && (
+              <p className="text-xs font-bold text-rose-700 dark:text-rose-300">
+                ⚠️ Seu limite de mensagens foi atingido e a IA foi pausada automaticamente. Escolha um plano abaixo para liberar agora via Cakto!
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-0.5">
@@ -524,6 +574,48 @@ export default function PainelPage() {
           <p className="text-xs text-slate-500 pt-2 border-t border-slate-100 dark:border-slate-800">
             Ainda não há chamadas registradas. Assim que a IA responder uma mensagem no WhatsApp, o consumo exato aparece aqui automaticamente.
           </p>
+        )}
+
+        {!isUnlimited && plans.length > 0 && (
+          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-extrabold">Renovar ou aumentar sua franquia (Cakto)</p>
+              <a
+                href={`https://wa.me/${salesPhone}?text=${encodeURIComponent('Olá! Preciso de ajuda para escolher ou renovar meu plano no Kairós Atendente.')}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[11px] font-bold text-emerald-600 hover:underline"
+              >
+                Tirar dúvidas no WhatsApp →
+              </a>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {plans.map((p) => {
+                const href =
+                  p.checkoutUrl ||
+                  `https://wa.me/${salesPhone}?text=${encodeURIComponent(`Olá! Quero ativar o ${p.name} (${p.messagesPerMonth} msgs/mês - ${formatBrl(p.priceMonthly)}) na minha loja ${store?.name || ''}.`)}`;
+                return (
+                  <a
+                    key={p.slug}
+                    href={href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`p-3 rounded-xl border text-xs transition hover:border-teal-500 ${
+                      p.popular
+                        ? 'border-teal-500 bg-teal-50/50 dark:bg-teal-950/30'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40'
+                    }`}
+                  >
+                    <p className="font-extrabold">{p.name}</p>
+                    <p className="text-teal-700 dark:text-teal-400 font-black mt-0.5">
+                      {formatBrl(p.priceMonthly)}/mês
+                    </p>
+                    <p className="text-[10px] text-slate-500">{p.messagesPerMonth.toLocaleString('pt-BR')} msgs/mês</p>
+                  </a>
+                );
+              })}
+            </div>
+          </div>
         )}
       </section>
     );

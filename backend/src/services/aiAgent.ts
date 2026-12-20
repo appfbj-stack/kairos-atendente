@@ -1,6 +1,7 @@
 import { config } from '../config.js';
 import { pool } from '../db/pool.js';
 import { decryptSecret } from '../utils/crypto.js';
+import { checkStoreMessageAllowance } from './caktoService.js';
 import { createDynamicPix, type PixProviderName } from './pixProvider.js';
 import {
   createReservation,
@@ -258,6 +259,30 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
 
   const store = storeRes.rows[0];
   if (!store.ai_enabled) return;
+
+  const allowance = checkStoreMessageAllowance(store);
+  if (!allowance.allowed) {
+    const nextStatus = allowance.reason === 'plan_canceled' ? 'canceled' : 'limit_reached';
+    await pool.query(
+      `UPDATE stores SET plan_status = $1, updated_at = NOW() WHERE id = $2 AND is_unlimited = FALSE`,
+      [nextStatus, store.id],
+    );
+    const notifyRes = await pool.query(
+      `UPDATE stores SET limit_notified_at = NOW() WHERE id = $1 AND limit_notified_at IS NULL RETURNING id`,
+      [store.id],
+    );
+    if (notifyRes.rows.length > 0 && store.owner_phone) {
+      const wp = (store.whatsapp_provider || config.whatsappProvider) as WhatsAppProvider;
+      const tok = decryptSecret(store.whatsapp_token_enc as string | null);
+      const alertText =
+        `⚠️ *Limite de mensagens atingido*\n\n` +
+        `Loja: *${store.name}*\n` +
+        `Você utilizou *${store.messages_used_cycle ?? 0}/${store.monthly_message_limit ?? 0}* mensagens do seu plano atual e a IA foi pausada automaticamente para evitar gastos extras.\n\n` +
+        `Para liberar na hora, renove ou faça upgrade no seu painel:\n${config.publicAppUrl}/painel`;
+      void sendText(wp, msg.instance, String(store.owner_phone), alertText, tok);
+    }
+    return;
+  }
 
   const convRes = await pool.query(
     `INSERT INTO conversations (store_id, customer_phone, customer_name, ai_paused, messages)
@@ -532,5 +557,11 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
     [JSON.stringify(updatedHistory), conv.id],
   );
 
-  await sendText(provider, msg.instance, msg.fromPhone, finalReply, instanceToken);
+  const sentOk = await sendText(provider, msg.instance, msg.fromPhone, finalReply, instanceToken);
+  if (sentOk) {
+    await pool.query(
+      `UPDATE stores SET messages_used_cycle = messages_used_cycle + 1, updated_at = NOW() WHERE id = $1`,
+      [store.id],
+    );
+  }
 }

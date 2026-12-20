@@ -38,13 +38,27 @@ CREATE TABLE IF NOT EXISTS stores (
   whatsapp_provider   VARCHAR(20) NOT NULL DEFAULT 'orkesio', -- orkesio | evolution | waha
   whatsapp_token_enc  TEXT,                                   -- token Orkesio/UAZAPI por loja (AES-256-GCM)
   evolution_instance  VARCHAR(120) UNIQUE,                 -- nome da sessão/instância
-  ai_enabled          BOOLEAN NOT NULL DEFAULT TRUE,
-  owner_phone         VARCHAR(25) NOT NULL,                -- WhatsApp do dono p/ alertas
-  created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  ai_enabled            BOOLEAN NOT NULL DEFAULT TRUE,
+  plan_slug             VARCHAR(30) NOT NULL DEFAULT 'trial', -- trial | basico | pro | escala | ilimitado
+  monthly_message_limit INTEGER DEFAULT 30,                   -- NULL quando is_unlimited = TRUE
+  messages_used_cycle   INTEGER NOT NULL DEFAULT 0,
+  is_unlimited          BOOLEAN NOT NULL DEFAULT FALSE,
+  plan_status           VARCHAR(20) NOT NULL DEFAULT 'active', -- active | limit_reached | past_due | canceled
+  plan_period_end       TIMESTAMPTZ,
+  limit_notified_at     TIMESTAMPTZ,
+  owner_phone           VARCHAR(25) NOT NULL,                -- WhatsApp do dono p/ alertas
+  created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at            TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 ALTER TABLE stores ADD COLUMN IF NOT EXISTS whatsapp_token_enc TEXT;
+ALTER TABLE stores ADD COLUMN IF NOT EXISTS plan_slug VARCHAR(30) NOT NULL DEFAULT 'trial';
+ALTER TABLE stores ADD COLUMN IF NOT EXISTS monthly_message_limit INTEGER DEFAULT 30;
+ALTER TABLE stores ADD COLUMN IF NOT EXISTS messages_used_cycle INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE stores ADD COLUMN IF NOT EXISTS is_unlimited BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE stores ADD COLUMN IF NOT EXISTS plan_status VARCHAR(20) NOT NULL DEFAULT 'active';
+ALTER TABLE stores ADD COLUMN IF NOT EXISTS plan_period_end TIMESTAMPTZ;
+ALTER TABLE stores ADD COLUMN IF NOT EXISTS limit_notified_at TIMESTAMPTZ;
 
 CREATE INDEX IF NOT EXISTS idx_stores_slug ON stores(slug);
 CREATE INDEX IF NOT EXISTS idx_stores_instance ON stores(evolution_instance);
@@ -158,6 +172,35 @@ CREATE TABLE IF NOT EXISTS ai_usage_logs (
 
 CREATE INDEX IF NOT EXISTS idx_ai_usage_store_created
   ON ai_usage_logs(store_id, created_at DESC);
+
+-- ==============================================================================
+-- 7c. Assinaturas & Webhooks Cakto (liberação automática + trava de mensagens)
+-- ==============================================================================
+CREATE TABLE IF NOT EXISTS cakto_subscriptions (
+  id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  store_id              UUID NOT NULL UNIQUE REFERENCES stores(id) ON DELETE CASCADE,
+  plan_slug             VARCHAR(30) NOT NULL,
+  cakto_customer_id     VARCHAR(120),
+  cakto_subscription_id VARCHAR(120),
+  cakto_product_id      VARCHAR(120),
+  cakto_offer_id        VARCHAR(120),
+  payment_method        VARCHAR(40),
+  status                VARCHAR(30) NOT NULL DEFAULT 'active',
+  current_period_end    TIMESTAMPTZ,
+  updated_at            TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_cakto_sub_ext_id
+  ON cakto_subscriptions(cakto_subscription_id);
+
+CREATE TABLE IF NOT EXISTS cakto_webhook_events (
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  event_id        VARCHAR(180) NOT NULL UNIQUE,
+  event_type      VARCHAR(80) NOT NULL,
+  signature_valid BOOLEAN NOT NULL DEFAULT TRUE,
+  payload         JSONB NOT NULL,
+  processed_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
 -- ==============================================================================
 -- 8. Seed dos 14 Templates de Nicho (prontos para produção)
