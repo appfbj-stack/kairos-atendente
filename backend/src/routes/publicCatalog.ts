@@ -22,7 +22,7 @@ export async function publicCatalogRoutes(app: FastifyInstance): Promise<void> {
 
     const store = storeRes.rows[0];
     const prodRes = await pool.query(
-      `SELECT id, name, description, price, image_url, variations
+      `SELECT id, name, description, price, image_url, product_url, variations
        FROM products
        WHERE store_id = $1 AND active = true
        ORDER BY created_at DESC`,
@@ -48,6 +48,7 @@ export async function publicCatalogRoutes(app: FastifyInstance): Promise<void> {
         description: p.description,
         price: Number(p.price),
         imageUrl: p.image_url,
+        productUrl: p.product_url ?? null,
         variations: Array.isArray(p.variations) ? p.variations : [],
       })),
     });

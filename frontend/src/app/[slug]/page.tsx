@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useParams } from 'next/navigation';
 import {
   Clock,
+  ExternalLink,
   Instagram,
   Loader2,
   MapPin,
@@ -24,6 +25,7 @@ export default function PublicMiniStorePage() {
   const [search, setSearch] = useState('');
   const [selectedVariation, setSelectedVariation] = useState<string>('');
   const [chosenPerProduct, setChosenPerProduct] = useState<Record<string, string>>({});
+  const [brokenImgIds, setBrokenImgIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (!slug) return;
@@ -210,8 +212,15 @@ export default function PublicMiniStorePage() {
                   className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm flex flex-col"
                 >
                   <div className="aspect-square bg-slate-100 dark:bg-slate-800 flex items-center justify-center overflow-hidden">
-                    {product.imageUrl ? (
-                      <img src={product.imageUrl} alt={product.name} className="w-full h-full object-cover" />
+                    {product.imageUrl && !brokenImgIds[product.id] ? (
+                      <img
+                        src={product.imageUrl}
+                        alt={product.name}
+                        className="w-full h-full object-cover"
+                        onError={() =>
+                          setBrokenImgIds((prev) => ({ ...prev, [product.id]: true }))
+                        }
+                      />
                     ) : (
                       <Package className="w-10 h-10 text-slate-400" />
                     )}
@@ -253,6 +262,18 @@ export default function PublicMiniStorePage() {
                           );
                         })}
                       </div>
+                    )}
+
+                    {product.productUrl && /^https?:\/\//i.test(product.productUrl) && (
+                      <a
+                        href={product.productUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="mt-2 w-full py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center justify-center gap-1.5 transition"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Ver site / detalhes</span>
+                      </a>
                     )}
 
                     <a

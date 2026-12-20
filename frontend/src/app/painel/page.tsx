@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -10,10 +10,13 @@ import {
   ClipboardList,
   Copy,
   ExternalLink,
+  ImagePlus,
+  Link2,
   Loader2,
   LogOut,
   Package,
   PauseCircle,
+  Pencil,
   PlayCircle,
   Plus,
   QrCode,
@@ -21,6 +24,7 @@ import {
   Save,
   Store as StoreIcon,
   Trash2,
+  Upload,
   Wifi,
   WifiOff,
   X,
@@ -52,6 +56,78 @@ const STATUS_BADGE: Record<Order['status'], string> = {
   entregue: 'bg-teal-100 text-teal-900 dark:bg-teal-900/50 dark:text-teal-200',
   cancelado: 'bg-rose-100 text-rose-900 dark:bg-rose-900/50 dark:text-rose-200',
 };
+
+const MAX_DIM = 1080;
+
+async function fileToCompressedDataUrl(file: File): Promise<string> {
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+    throw new Error('Formato não suportado. Envie uma imagem JPG, PNG ou WebP.');
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error('Imagem muito grande. Escolha um arquivo de até 10 MB.');
+  }
+
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Falha ao ler a imagem selecionada.'));
+    reader.readAsDataURL(file);
+  });
+
+  // Mantém PNG/WebP pequenos sem reencodar para preservar transparência (ex.: logos).
+  if ((file.type === 'image/png' || file.type === 'image/webp') && file.size <= 900 * 1024) {
+    return rawDataUrl;
+  }
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Não foi possível abrir a imagem selecionada.'));
+    el.src = rawDataUrl;
+  });
+
+  const scale = Math.min(1, MAX_DIM / Math.max(img.width || 1, img.height || 1));
+  const width = Math.max(1, Math.round(img.width * scale));
+  const height = Math.max(1, Math.round(img.height * scale));
+
+  if (scale === 1 && file.size <= 1.2 * 1024 * 1024 && file.type === 'image/png') {
+    return rawDataUrl;
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return rawDataUrl;
+
+  if (file.type === 'image/jpeg') {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+  }
+  ctx.drawImage(img, 0, 0, width, height);
+
+  if (file.type === 'image/png' && file.size <= 1.8 * 1024 * 1024) {
+    const pngUrl = canvas.toDataURL('image/png');
+    if (pngUrl.length < 2.2 * 1024 * 1024) return pngUrl;
+  }
+  return canvas.toDataURL('image/jpeg', 0.85);
+}
+
+function parseDecimalPrice(raw: string): number {
+  const cleaned = raw.trim().replace(/[^\d.,]/g, '');
+  if (!cleaned) return 0;
+  // Suporta "47,00", "47.00" e "1.234,56"
+  if (cleaned.includes(',') && cleaned.includes('.')) {
+    return Number(cleaned.replace(/\./g, '').replace(',', '.')) || 0;
+  }
+  return Number(cleaned.replace(',', '.')) || 0;
+}
+
+function formatPriceInput(value: number | string): string {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return '';
+  return num.toFixed(2).replace('.', ',');
+}
 
 export default function PainelPage() {
   const router = useRouter();
@@ -91,6 +167,8 @@ export default function PainelPage() {
     feeDefault: '15',
   });
   const [savingStore, setSavingStore] = useState(false);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const logoFileRef = useRef<HTMLInputElement | null>(null);
 
   // WhatsApp QR state
   const [waStatus, setWaStatus] = useState<{
@@ -105,11 +183,17 @@ export default function PainelPage() {
 
   // Product editor state
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [uploadingProdImg, setUploadingProdImg] = useState(false);
+  const [brokenImgUrls, setBrokenImgUrls] = useState<Record<string, boolean>>({});
+  const prodFormRef = useRef<HTMLFormElement | null>(null);
+  const prodNameInputRef = useRef<HTMLInputElement | null>(null);
+  const prodFileRef = useRef<HTMLInputElement | null>(null);
   const [prodForm, setProdForm] = useState<{
     name: string;
     description: string;
     price: string;
     imageUrl: string;
+    productUrl: string;
     active: boolean;
     variations: ProductVariation[];
   }>({
@@ -117,6 +201,7 @@ export default function PainelPage() {
     description: '',
     price: '',
     imageUrl: '',
+    productUrl: '',
     active: true,
     variations: [{ label: 'Único', stock: 5 }],
   });
@@ -327,9 +412,64 @@ export default function PainelPage() {
       description: '',
       price: '',
       imageUrl: '',
+      productUrl: '',
       active: true,
       variations: [{ label: 'Único', stock: 5 }],
     });
+  };
+
+  const handleUploadLogo = async (file: File | undefined) => {
+    if (!file) return;
+    setUploadingLogo(true);
+    setError(null);
+    try {
+      const dataUrl = await fileToCompressedDataUrl(file);
+      const res = await api.uploads.image(dataUrl);
+      setStoreForm((f) => ({ ...f, logoUrl: res.url }));
+      setBrokenImgUrls((prev) => ({ ...prev, [res.url]: false }));
+      notify('Logo enviada! Clique em "Salvar Configurações" para confirmar.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao enviar logo.');
+    } finally {
+      setUploadingLogo(false);
+      if (logoFileRef.current) logoFileRef.current.value = '';
+    }
+  };
+
+  const handleUploadProdImage = async (file: File | undefined) => {
+    if (!file) return;
+    setUploadingProdImg(true);
+    setError(null);
+    try {
+      const dataUrl = await fileToCompressedDataUrl(file);
+      const res = await api.uploads.image(dataUrl);
+      setProdForm((f) => ({ ...f, imageUrl: res.url }));
+      setBrokenImgUrls((prev) => ({ ...prev, [res.url]: false }));
+      notify('Foto enviada! Clique em salvar/atualizar o produto.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao enviar foto do produto.');
+    } finally {
+      setUploadingProdImg(false);
+      if (prodFileRef.current) prodFileRef.current.value = '';
+    }
+  };
+
+  const handleStartEditProduct = (p: Product) => {
+    setEditingId(p.id);
+    setProdForm({
+      name: p.name,
+      description: p.description || '',
+      price: formatPriceInput(p.price),
+      imageUrl: p.image_url || '',
+      productUrl: p.product_url || '',
+      active: p.active,
+      variations: p.variations?.length ? p.variations : [{ label: 'Único', stock: 0 }],
+    });
+    setError(null);
+    setTimeout(() => {
+      prodFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      prodNameInputRef.current?.focus();
+    }, 60);
   };
 
   const handleSaveProduct = async (e: React.FormEvent) => {
@@ -337,11 +477,14 @@ export default function PainelPage() {
     setSavingProd(true);
     setError(null);
     try {
+      const trimmedImg = prodForm.imageUrl.trim() || null;
+      const trimmedLink = prodForm.productUrl.trim() || null;
       const payload = {
         name: prodForm.name.trim(),
         description: prodForm.description.trim() || null,
-        price: Number(prodForm.price.replace(',', '.')) || 0,
-        imageUrl: prodForm.imageUrl.trim() || null,
+        price: parseDecimalPrice(prodForm.price),
+        imageUrl: trimmedImg,
+        productUrl: trimmedLink,
         active: prodForm.active,
         variations: prodForm.variations
           .filter((v) => v.label.trim().length > 0)
@@ -349,10 +492,13 @@ export default function PainelPage() {
       };
       if (editingId) {
         await api.products.update(editingId, payload);
-        notify('Produto atualizado!');
+        notify('Produto atualizado com sucesso!');
       } else {
         await api.products.create(payload);
         notify('Produto cadastrado!');
+      }
+      if (trimmedImg) {
+        setBrokenImgUrls((prev) => ({ ...prev, [trimmedImg]: false }));
       }
       resetProdForm();
       const res = await api.products.list();
@@ -368,6 +514,7 @@ export default function PainelPage() {
     if (!window.confirm('Deseja excluir este produto?')) return;
     await api.products.remove(id);
     setProducts((prev) => prev.filter((p) => p.id !== id));
+    if (editingId === id) resetProdForm();
     notify('Produto removido.');
   };
 
@@ -791,15 +938,64 @@ export default function PainelPage() {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold mb-1">URL da Logo</label>
-                <input
-                  type="url"
-                  value={storeForm.logoUrl}
-                  onChange={(e) => setStoreForm((f) => ({ ...f, logoUrl: e.target.value }))}
-                  placeholder="https://.../logo.png"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-                />
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-bold mb-1">Logo da Loja (Upload ou URL)</label>
+                <div className="flex items-start gap-3">
+                  <div className="w-12 h-12 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0 flex items-center justify-center">
+                    {storeForm.logoUrl && !brokenImgUrls[storeForm.logoUrl] ? (
+                      <img
+                        src={storeForm.logoUrl}
+                        alt="Preview logo"
+                        className="w-full h-full object-cover"
+                        onError={() =>
+                          setBrokenImgUrls((prev) => ({ ...prev, [storeForm.logoUrl]: true }))
+                        }
+                      />
+                    ) : (
+                      <StoreIcon className="w-5 h-5 text-slate-400" />
+                    )}
+                  </div>
+                  <div className="flex-1 space-y-2 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        ref={logoFileRef}
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={(e) => void handleUploadLogo(e.target.files?.[0])}
+                      />
+                      <button
+                        type="button"
+                        disabled={uploadingLogo}
+                        onClick={() => logoFileRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-xs font-bold"
+                      >
+                        {uploadingLogo ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                        <span>{uploadingLogo ? 'Enviando...' : 'Enviar logo'}</span>
+                      </button>
+                      {storeForm.logoUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setStoreForm((f) => ({ ...f, logoUrl: '' }))}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                        >
+                          <X className="w-3 h-3" /> Remover
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={storeForm.logoUrl}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setStoreForm((f) => ({ ...f, logoUrl: val }));
+                        if (val) setBrokenImgUrls((prev) => ({ ...prev, [val]: false }));
+                      }}
+                      placeholder="Ou cole o link da imagem (https://.../logo.png)"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    />
+                  </div>
+                </div>
               </div>
 
               <div>
@@ -1042,45 +1238,78 @@ export default function PainelPage() {
         {tab === 'produtos' && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <form
+              ref={prodFormRef}
               onSubmit={handleSaveProduct}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3.5 h-fit shadow-sm"
+              className={`bg-white dark:bg-slate-900 rounded-2xl p-5 space-y-3.5 h-fit shadow-sm scroll-mt-24 transition ${
+                editingId
+                  ? 'border-2 border-teal-500 ring-2 ring-teal-500/20'
+                  : 'border border-slate-200 dark:border-slate-800'
+              }`}
             >
-              <div className="flex items-center justify-between">
-                <h3 className="font-extrabold text-sm">{editingId ? 'Editar Produto' : 'Novo Produto'}</h3>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h3 className="font-extrabold text-sm">{editingId ? 'Editar Produto' : 'Novo Produto'}</h3>
+                  {editingId && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-100 text-teal-800 dark:bg-teal-900/60 dark:text-teal-200 text-[10px] font-bold">
+                      <Pencil className="w-2.5 h-2.5" /> Editando
+                    </span>
+                  )}
+                </div>
                 {editingId && (
-                  <button type="button" onClick={resetProdForm} className="text-xs text-slate-500 hover:underline">
+                  <button
+                    type="button"
+                    onClick={resetProdForm}
+                    className="text-xs font-bold text-slate-500 hover:text-rose-600 hover:underline"
+                  >
                     Cancelar
                   </button>
                 )}
               </div>
 
-              <input
-                type="text"
-                required
-                placeholder="Nome do produto (ex: Tênis Runner Pro)"
-                value={prodForm.name}
-                onChange={(e) => setProdForm((f) => ({ ...f, name: e.target.value }))}
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-              />
-              <textarea
-                rows={2}
-                placeholder="Descrição curta"
-                value={prodForm.description}
-                onChange={(e) => setProdForm((f) => ({ ...f, description: e.target.value }))}
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-              />
-              <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  Nome do produto
+                </label>
                 <input
-                  type="number"
-                  step="0.01"
-                  min="0"
+                  ref={prodNameInputRef}
+                  type="text"
                   required
-                  placeholder="Preço (R$)"
-                  value={prodForm.price}
-                  onChange={(e) => setProdForm((f) => ({ ...f, price: e.target.value }))}
+                  placeholder="Ex: App de atendimento pelo WhatsApp"
+                  value={prodForm.name}
+                  onChange={(e) => setProdForm((f) => ({ ...f, name: e.target.value }))}
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 />
-                <label className="flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer">
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  Descrição curta
+                </label>
+                <textarea
+                  rows={2}
+                  placeholder="Descreva rapidamente o que está incluso"
+                  value={prodForm.description}
+                  onChange={(e) => setProdForm((f) => ({ ...f, description: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 items-end">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    Preço (R$)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    placeholder="47,00"
+                    value={prodForm.price}
+                    onChange={(e) => setProdForm((f) => ({ ...f, price: e.target.value }))}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                  />
+                </div>
+                <label className="flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer h-[38px]">
                   <input
                     type="checkbox"
                     checked={prodForm.active}
@@ -1090,18 +1319,92 @@ export default function PainelPage() {
                   Ativo na loja
                 </label>
               </div>
-              <input
-                type="url"
-                placeholder="URL da foto (opcional)"
-                value={prodForm.imageUrl}
-                onChange={(e) => setProdForm((f) => ({ ...f, imageUrl: e.target.value }))}
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-              />
+
+              {/* Foto: Upload ou URL */}
+              <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                  Foto do produto (Upload ou URL)
+                </label>
+                <div className="flex items-start gap-3">
+                  <div className="w-14 h-14 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0 flex items-center justify-center">
+                    {prodForm.imageUrl && !brokenImgUrls[prodForm.imageUrl] ? (
+                      <img
+                        src={prodForm.imageUrl}
+                        alt="Preview"
+                        className="w-full h-full object-cover"
+                        onError={() =>
+                          setBrokenImgUrls((prev) => ({ ...prev, [prodForm.imageUrl]: true }))
+                        }
+                      />
+                    ) : (
+                      <ImagePlus className="w-5 h-5 text-slate-400" />
+                    )}
+                  </div>
+                  <div className="flex-1 space-y-1.5 min-w-0">
+                    <input
+                      ref={prodFileRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      onChange={(e) => void handleUploadProdImage(e.target.files?.[0])}
+                    />
+                    <button
+                      type="button"
+                      disabled={uploadingProdImg}
+                      onClick={() => prodFileRef.current?.click()}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-xs font-bold"
+                    >
+                      {uploadingProdImg ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                      <span>{uploadingProdImg ? 'Enviando...' : 'Enviar foto do PC / Celular'}</span>
+                    </button>
+                    {prodForm.imageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setProdForm((f) => ({ ...f, imageUrl: '' }))}
+                        className="text-[11px] font-bold text-rose-600 hover:underline inline-flex items-center gap-1"
+                      >
+                        <X className="w-3 h-3" /> Remover foto
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  placeholder="Ou cole a URL da foto (https://.../foto.jpg)"
+                  value={prodForm.imageUrl}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setProdForm((f) => ({ ...f, imageUrl: val }));
+                    if (val) setBrokenImgUrls((prev) => ({ ...prev, [val]: false }));
+                  }}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                />
+              </div>
+
+              {/* Link do produto / site / catálogo */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  Link do produto / site / catálogo (opcional)
+                </label>
+                <div className="relative">
+                  <Link2 className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    placeholder="https://atendente.kairostecnologia.cloud/"
+                    value={prodForm.productUrl}
+                    onChange={(e) => setProdForm((f) => ({ ...f, productUrl: e.target.value }))}
+                    className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  />
+                </div>
+                <p className="text-[10px] text-slate-500 mt-1">
+                  A Mini-Loja <code>/{store?.slug}</code> já é gerada automaticamente. Use este campo se quiser que a IA também envie um link próprio desse item.
+                </p>
+              </div>
 
               {/* Variações */}
               <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold">Variações & Estoque</span>
+                  <span className="text-xs font-bold">Variações &amp; Estoque</span>
                   <button
                     type="button"
                     onClick={() =>
@@ -1162,8 +1465,8 @@ export default function PainelPage() {
 
               <button
                 type="submit"
-                disabled={savingProd}
-                className="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-sm font-bold flex items-center justify-center gap-2"
+                disabled={savingProd || uploadingProdImg}
+                className="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2"
               >
                 {savingProd ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
                 <span>{editingId ? 'Atualizar Produto' : 'Cadastrar Produto'}</span>
@@ -1176,71 +1479,97 @@ export default function PainelPage() {
                   Nenhum produto cadastrado ainda. Adicione o primeiro ao lado!
                 </div>
               ) : (
-                products.map((p) => (
-                  <div
-                    key={p.id}
-                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex gap-4 items-center"
-                  >
-                    <div className="w-16 h-16 rounded-xl bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0 flex items-center justify-center">
-                      {p.image_url ? (
-                        <img src={p.image_url} alt={p.name} className="w-full h-full object-cover" />
-                      ) : (
-                        <Package className="w-6 h-6 text-slate-400" />
-                      )}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="font-bold text-sm truncate">{p.name}</p>
-                        <span
-                          className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
-                            p.active
-                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200'
-                              : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
+                products.map((p) => {
+                  const isEditingThis = editingId === p.id;
+                  const showImg = Boolean(p.image_url && !brokenImgUrls[p.image_url]);
+                  return (
+                    <div
+                      key={p.id}
+                      className={`bg-white dark:bg-slate-900 rounded-2xl p-4 flex gap-4 items-center transition ${
+                        isEditingThis
+                          ? 'border-2 border-teal-500 ring-2 ring-teal-500/20'
+                          : 'border border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      <div className="w-16 h-16 rounded-xl bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0 flex items-center justify-center">
+                        {showImg ? (
+                          <img
+                            src={p.image_url!}
+                            alt={p.name}
+                            className="w-full h-full object-cover"
+                            onError={() =>
+                              setBrokenImgUrls((prev) => ({ ...prev, [p.image_url!]: true }))
+                            }
+                          />
+                        ) : (
+                          <Package className="w-6 h-6 text-slate-400" />
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-bold text-sm truncate">{p.name}</p>
+                          <span
+                            className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                              p.active
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200'
+                                : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {p.active ? 'Ativo' : 'Inativo'}
+                          </span>
+                          {isEditingThis && (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-teal-100 text-teal-800 dark:bg-teal-900/60 dark:text-teal-200">
+                              Editando
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-sm font-black text-teal-600 dark:text-teal-400">{formatBrl(p.price)}</p>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                          {(p.variations || []).map((v, i) => (
+                            <span
+                              key={i}
+                              className="text-[10px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                            >
+                              {v.label}: {v.stock} un
+                            </span>
+                          ))}
+                          {p.product_url && /^https?:\/\//i.test(p.product_url) && (
+                            <a
+                              href={p.product_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 hover:underline max-w-[220px] truncate"
+                            >
+                              <Link2 className="w-3 h-3 shrink-0" />
+                              <span className="truncate">{p.product_url.replace(/^https?:\/\//i, '')}</span>
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex flex-col gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleStartEditProduct(p)}
+                          className={`px-3 py-1.5 rounded-lg border text-xs font-bold inline-flex items-center justify-center gap-1 ${
+                            isEditingThis
+                              ? 'border-teal-500 bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300'
+                              : 'border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
                           }`}
                         >
-                          {p.active ? 'Ativo' : 'Inativo'}
-                        </span>
-                      </div>
-                      <p className="text-sm font-black text-teal-600 dark:text-teal-400">{formatBrl(p.price)}</p>
-                      <div className="flex flex-wrap gap-1 mt-1">
-                        {(p.variations || []).map((v, i) => (
-                          <span
-                            key={i}
-                            className="text-[10px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
-                          >
-                            {v.label}: {v.stock} un
-                          </span>
-                        ))}
+                          <Pencil className="w-3 h-3" />
+                          <span>Editar</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteProduct(p.id)}
+                          className="px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-600 text-xs font-bold hover:bg-rose-50 dark:hover:bg-rose-950/50"
+                        >
+                          Excluir
+                        </button>
                       </div>
                     </div>
-                    <div className="flex flex-col gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingId(p.id);
-                          setProdForm({
-                            name: p.name,
-                            description: p.description || '',
-                            price: String(p.price),
-                            imageUrl: p.image_url || '',
-                            active: p.active,
-                            variations: p.variations?.length ? p.variations : [{ label: 'Único', stock: 0 }],
-                          });
-                        }}
-                        className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800"
-                      >
-                        Editar
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteProduct(p.id)}
-                        className="px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-600 text-xs font-bold hover:bg-rose-50 dark:hover:bg-rose-950/50"
-                      >
-                        Excluir
-                      </button>
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

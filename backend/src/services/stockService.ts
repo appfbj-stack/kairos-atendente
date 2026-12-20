@@ -79,7 +79,7 @@ export async function searchProducts(
   variation?: string,
 ) {
   const res = await pool.query(
-    `SELECT id, name, description, price, image_url, variations
+    `SELECT id, name, description, price, image_url, product_url, variations
      FROM products
      WHERE store_id = $1 AND active = true
      ORDER BY created_at DESC`,
@@ -106,6 +106,7 @@ export async function searchProducts(
       price: Number(row.price),
       variations: Array.isArray(row.variations) ? (row.variations as ProductVariation[]) : [],
       imageUrl: row.image_url as string | null,
+      productUrl: (row.product_url as string | null) ?? null,
       catalogLink: `${config.publicAppUrl}/${storeSlug}`,
     }));
 

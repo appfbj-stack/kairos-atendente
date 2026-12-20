@@ -12,10 +12,11 @@ import { orderRoutes } from './routes/orders.js';
 import { productRoutes } from './routes/products.js';
 import { publicCatalogRoutes } from './routes/publicCatalog.js';
 import { storeRoutes } from './routes/stores.js';
+import { uploadRoutes } from './routes/uploads.js';
 import { webhookRoutes } from './routes/webhooks.js';
 
 export async function buildServer() {
-  const app = Fastify({ logger: config.nodeEnv !== 'test' });
+  const app = Fastify({ logger: config.nodeEnv !== 'test', bodyLimit: 5 * 1024 * 1024 });
 
   await app.register(helmet, { contentSecurityPolicy: false });
   await app.register(cors, { origin: true, credentials: true });
@@ -49,6 +50,7 @@ export async function buildServer() {
   await app.register(productRoutes);
   await app.register(orderRoutes);
   await app.register(publicCatalogRoutes);
+  await app.register(uploadRoutes);
   await app.register(webhookRoutes);
 
   return app;

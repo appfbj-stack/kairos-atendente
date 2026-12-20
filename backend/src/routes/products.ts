@@ -13,6 +13,7 @@ const createProductSchema = z.object({
   description: z.string().max(1000).nullable().optional(),
   price: z.number().min(0),
   imageUrl: z.string().max(1000).nullable().optional(),
+  productUrl: z.string().max(1000).nullable().optional(),
   variations: z.array(variationSchema).default([]),
   active: z.boolean().default(true),
 });
@@ -22,7 +23,7 @@ const updateProductSchema = createProductSchema.partial();
 export async function productRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/products', { preHandler: requireAuth }, async (req, reply) => {
     const res = await pool.query(
-      `SELECT id, store_id, name, description, price, image_url, variations, active, created_at, updated_at
+      `SELECT id, store_id, name, description, price, image_url, product_url, variations, active, created_at, updated_at
        FROM products
        WHERE store_id = $1
        ORDER BY created_at DESC`,
@@ -38,15 +39,16 @@ export async function productRoutes(app: FastifyInstance): Promise<void> {
     }
     const d = parsed.data;
     const res = await pool.query(
-      `INSERT INTO products (store_id, name, description, price, image_url, variations, active)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
-       RETURNING id, store_id, name, description, price, image_url, variations, active, created_at, updated_at`,
+      `INSERT INTO products (store_id, name, description, price, image_url, product_url, variations, active)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
+       RETURNING id, store_id, name, description, price, image_url, product_url, variations, active, created_at, updated_at`,
       [
         req.auth!.storeId,
         d.name.trim(),
         d.description ?? null,
         d.price,
         d.imageUrl ?? null,
+        d.productUrl ?? null,
         JSON.stringify(d.variations),
         d.active,
       ],
@@ -81,6 +83,10 @@ export async function productRoutes(app: FastifyInstance): Promise<void> {
       fields.push(`image_url = $${i++}`);
       values.push(d.imageUrl);
     }
+    if (d.productUrl !== undefined) {
+      fields.push(`product_url = $${i++}`);
+      values.push(d.productUrl);
+    }
     if (d.variations !== undefined) {
       fields.push(`variations = $${i++}::jsonb`);
       values.push(JSON.stringify(d.variations));
@@ -100,7 +106,7 @@ export async function productRoutes(app: FastifyInstance): Promise<void> {
     const res = await pool.query(
       `UPDATE products SET ${fields.join(', ')}
        WHERE id = $${i} AND store_id = $${i + 1}
-       RETURNING id, store_id, name, description, price, image_url, variations, active, created_at, updated_at`,
+       RETURNING id, store_id, name, description, price, image_url, product_url, variations, active, created_at, updated_at`,
       values,
     );
     if (!res.rows.length) {

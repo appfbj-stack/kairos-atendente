@@ -10,6 +10,7 @@ import {
 } from '../services/caktoService.js';
 import { createDynamicPix, parsePixWebhook } from '../services/pixProvider.js';
 import { calculateDeliveryFee } from '../services/stockService.js';
+import { validateAndDecodeImageDataUrl } from '../routes/uploads.js';
 import { normalizePhoneFromJid, parseIncomingWebhook } from '../services/whatsappGateway.js';
 import { decryptSecret, encryptSecret, verifyHmacSha256 } from '../utils/crypto.js';
 
@@ -333,5 +334,25 @@ test('checkStoreMessageAllowance respeita modo ilimitado e trava rigorosamente n
   assert.deepEqual(
     checkStoreMessageAllowance({ is_unlimited: false, plan_status: 'active', monthly_message_limit: 1000, messages_used_cycle: 1000 }),
     { allowed: false, reason: 'limit_reached', remaining: 0 },
+  );
+});
+
+test('validateAndDecodeImageDataUrl aceita PNG válido e rejeita arquivo falso/inválido', () => {
+  const validPng1x1 =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const decoded = validateAndDecodeImageDataUrl(validPng1x1);
+  assert.ok(decoded);
+  assert.equal(decoded.ext, 'png');
+  assert.equal(decoded.mime, 'image/png');
+  assert.ok(decoded.buffer.length > 0);
+
+  // Magic bytes inválidos (texto plano fingindo ser PNG)
+  const fakePng = `data:image/png;base64,${Buffer.from('not-a-real-png').toString('base64')}`;
+  assert.equal(validateAndDecodeImageDataUrl(fakePng), null);
+
+  // Formato não permitido (SVG)
+  assert.equal(
+    validateAndDecodeImageDataUrl(`data:image/svg+xml;base64,${Buffer.from('<svg/>').toString('base64')}`),
+    null,
   );
 });

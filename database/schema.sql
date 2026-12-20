@@ -90,11 +90,14 @@ CREATE TABLE IF NOT EXISTS products (
   description TEXT,
   price       NUMERIC(10,2) NOT NULL CHECK (price >= 0),
   image_url   TEXT,
+  product_url TEXT,
   variations  JSONB NOT NULL DEFAULT '[]'::jsonb,
   active      BOOLEAN NOT NULL DEFAULT TRUE,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE products ADD COLUMN IF NOT EXISTS product_url TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_products_store_active ON products(store_id, active);
 

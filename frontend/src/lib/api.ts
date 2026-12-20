@@ -44,6 +44,7 @@ export interface Product {
   description: string | null;
   price: number;
   image_url: string | null;
+  product_url?: string | null;
   variations: ProductVariation[];
   active: boolean;
 }
@@ -231,6 +232,7 @@ export interface PublicStoreResponse {
     description: string | null;
     price: number;
     imageUrl: string | null;
+    productUrl?: string | null;
     variations: ProductVariation[];
   }>;
 }
@@ -325,6 +327,11 @@ export const api = {
     usage: () => apiRequest<StoreUsageResponse>('GET', '/api/store/usage'),
   },
 
+  uploads: {
+    image: (dataUrl: string) =>
+      apiRequest<{ url: string; filename: string }>('POST', '/api/uploads/image', { dataUrl }),
+  },
+
   products: {
     list: () => apiRequest<{ products: Product[] }>('GET', '/api/products'),
     create: (payload: {
@@ -332,6 +339,7 @@ export const api = {
       description?: string | null;
       price: number;
       imageUrl?: string | null;
+      productUrl?: string | null;
       variations: ProductVariation[];
       active: boolean;
     }) => apiRequest<{ product: Product }>('POST', '/api/products', payload),

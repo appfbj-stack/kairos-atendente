@@ -310,7 +310,7 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
     catalog_url: `${config.publicAppUrl}/${store.slug}`,
   });
   const multimodalSystemPrompt =
-    `${systemPrompt}\n\nCAPACIDADES MULTIMODAIS: Você CONSEGUE ouvir áudios e visualizar imagens, fotos e prints enviados pelo cliente no WhatsApp. Nunca diga que não consegue ouvir áudios ou ver imagens — responda diretamente ao conteúdo recebido.`;
+    `${systemPrompt}\n\nCAPACIDADES MULTIMODAIS: Você CONSEGUE ouvir áudios e visualizar imagens, fotos e prints enviados pelo cliente no WhatsApp. Nunca diga que não consegue ouvir áudios ou ver imagens — responda diretamente ao conteúdo recebido. Sempre que apresentar um produto retornado por search_products, envie também de forma natural o link próprio dele (productUrl) se existir, ou o link do catálogo/mini-loja (catalogLink) para o cliente conferir os detalhes.`;
 
   const provider = (store.whatsapp_provider || config.whatsappProvider) as WhatsAppProvider;
   const instanceToken = decryptSecret(store.whatsapp_token_enc as string | null);

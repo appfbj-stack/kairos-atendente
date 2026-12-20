@@ -48,6 +48,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:?Defina JWT_SECRET no .env}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Defina ENCRYPTION_KEY (32 bytes hex) no .env}
       PUBLIC_APP_URL: ${PUBLIC_APP_URL:-https://atendente.kairostecnologia.cloud}
+      UPLOAD_DIR: /app/uploads
       # OpenRouter (LLM com Visão, Áudio e Function Calling)
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?Defina OPENROUTER_API_KEY no .env}
       OPENROUTER_MODEL: ${OPENROUTER_MODEL:-google/gemini-2.5-flash-lite}
@@ -81,6 +82,8 @@ services:
       - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:3251:3251"
+    volumes:
+      - kairos_vendedor_uploads:/app/uploads
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3251/health || exit 1"]
       interval: 15s
@@ -146,6 +149,7 @@ services:
 
 volumes:
   kairos_vendedor_pgdata:
+  kairos_vendedor_uploads:
   kairos_vendedor_evolution_instances:
 
 networks:
