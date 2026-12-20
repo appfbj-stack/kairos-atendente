@@ -159,8 +159,14 @@ export function enqueueIncomingMessage(msg: IncomingWhatsAppMessage): void {
   if (existing) {
     clearTimeout(existing.timer);
     if (msg.text) existing.texts.push(msg.text);
-    if (msg.imageUrl) existing.merged.imageUrl = msg.imageUrl;
-    if (msg.audioUrl) existing.merged.audioUrl = msg.audioUrl;
+    if (msg.imageUrl) {
+      existing.merged.imageUrl = msg.imageUrl;
+      existing.merged.imageMessageId = msg.messageId;
+    }
+    if (msg.audioUrl) {
+      existing.merged.audioUrl = msg.audioUrl;
+      existing.merged.audioMessageId = msg.messageId;
+    }
     existing.merged.pushName = msg.pushName ?? existing.merged.pushName;
     existing.timer = setTimeout(() => {
       const done = debounceMap.get(key);
@@ -188,7 +194,11 @@ export function enqueueIncomingMessage(msg: IncomingWhatsAppMessage): void {
 
   debounceMap.set(key, {
     timer,
-    merged: { ...msg },
+    merged: {
+      ...msg,
+      imageMessageId: msg.imageUrl ? msg.messageId : null,
+      audioMessageId: msg.audioUrl ? msg.messageId : null,
+    },
     texts: msg.text ? [msg.text] : [],
   });
 }
@@ -284,14 +294,21 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
   let textEmbeddedInAudio = false;
 
   if (msg.audioUrl) {
+    const audioId = msg.audioMessageId ?? msg.messageId;
     const audioMedia = await downloadMediaBase64(
       provider,
       msg.instance,
-      msg.messageId,
+      audioId,
       'audio',
       msg.audioUrl,
       instanceToken,
     );
+    console.info('[aiAgent] media audio', {
+      provider,
+      hasId: Boolean(audioId),
+      downloaded: Boolean(audioMedia),
+      mime: audioMedia?.mimetype ?? null,
+    });
     if (audioMedia) {
       const mimeLower = audioMedia.mimetype.toLowerCase();
       const fmt =
@@ -320,14 +337,21 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
   }
 
   if (msg.imageUrl) {
+    const imageId = msg.imageMessageId ?? msg.messageId;
     const imgMedia = await downloadMediaBase64(
       provider,
       msg.instance,
-      msg.messageId,
+      imageId,
       'image',
       msg.imageUrl,
       instanceToken,
     );
+    console.info('[aiAgent] media image', {
+      provider,
+      hasId: Boolean(imageId),
+      downloaded: Boolean(imgMedia),
+      mime: imgMedia?.mimetype ?? null,
+    });
     const imgDataUrl = imgMedia
       ? `data:${imgMedia.mimetype};base64,${imgMedia.base64}`
       : msg.imageUrl.startsWith('http') && !msg.imageUrl.toLowerCase().includes('.enc')

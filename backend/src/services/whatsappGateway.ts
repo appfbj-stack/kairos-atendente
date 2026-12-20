@@ -12,6 +12,8 @@ export interface IncomingWhatsAppMessage {
   imageUrl: string | null;
   audioUrl: string | null;
   messageId: string | null;
+  imageMessageId?: string | null;
+  audioMessageId?: string | null;
 }
 
 export interface QrResult {
