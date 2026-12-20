@@ -40,10 +40,10 @@ CREATE TABLE IF NOT EXISTS stores (
   evolution_instance  VARCHAR(120) UNIQUE,                 -- nome da sessão/instância
   ai_enabled            BOOLEAN NOT NULL DEFAULT TRUE,
   plan_slug             VARCHAR(30) NOT NULL DEFAULT 'trial', -- trial | basico | pro | escala | ilimitado
-  monthly_message_limit INTEGER DEFAULT 30,                   -- NULL quando is_unlimited = TRUE
+  monthly_message_limit INTEGER DEFAULT 500,                  -- NULL quando is_unlimited = TRUE
   messages_used_cycle   INTEGER NOT NULL DEFAULT 0,
   is_unlimited          BOOLEAN NOT NULL DEFAULT FALSE,
-  plan_status           VARCHAR(20) NOT NULL DEFAULT 'active', -- active | limit_reached | past_due | canceled
+  plan_status           VARCHAR(20) NOT NULL DEFAULT 'active', -- active | limit_reached | expired | past_due | canceled
   plan_period_end       TIMESTAMPTZ,
   limit_notified_at     TIMESTAMPTZ,
   owner_phone           VARCHAR(25) NOT NULL,                -- WhatsApp do dono p/ alertas
@@ -53,12 +53,24 @@ CREATE TABLE IF NOT EXISTS stores (
 
 ALTER TABLE stores ADD COLUMN IF NOT EXISTS whatsapp_token_enc TEXT;
 ALTER TABLE stores ADD COLUMN IF NOT EXISTS plan_slug VARCHAR(30) NOT NULL DEFAULT 'trial';
-ALTER TABLE stores ADD COLUMN IF NOT EXISTS monthly_message_limit INTEGER DEFAULT 30;
+ALTER TABLE stores ADD COLUMN IF NOT EXISTS monthly_message_limit INTEGER DEFAULT 500;
+ALTER TABLE stores ALTER COLUMN monthly_message_limit SET DEFAULT 500;
 ALTER TABLE stores ADD COLUMN IF NOT EXISTS messages_used_cycle INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE stores ADD COLUMN IF NOT EXISTS is_unlimited BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE stores ADD COLUMN IF NOT EXISTS plan_status VARCHAR(20) NOT NULL DEFAULT 'active';
 ALTER TABLE stores ADD COLUMN IF NOT EXISTS plan_period_end TIMESTAMPTZ;
 ALTER TABLE stores ADD COLUMN IF NOT EXISTS limit_notified_at TIMESTAMPTZ;
+
+CREATE TABLE IF NOT EXISTS store_feedbacks (
+  id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  store_id   UUID NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  rating     INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+  comment    TEXT,
+  context    VARCHAR(40) NOT NULL DEFAULT 'trial_expired',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_store_feedbacks_created ON store_feedbacks(created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_stores_slug ON stores(slug);
 CREATE INDEX IF NOT EXISTS idx_stores_instance ON stores(evolution_instance);

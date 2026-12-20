@@ -123,7 +123,8 @@ export default function HomePage() {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [niches, setNiches] = useState<NicheTemplate[]>(FALLBACK_NICHES);
   const [plans, setPlans] = useState<PlanCatalogItem[]>(FALLBACK_PLANS);
-  const [trialMessages, setTrialMessages] = useState(30);
+  const [trialMessages, setTrialMessages] = useState(500);
+  const [trialDays, setTrialDays] = useState(10);
   const [salesPhone, setSalesPhone] = useState('5515991522240');
 
   // Login state
@@ -157,6 +158,7 @@ export default function HomePage() {
       .then((res) => {
         if (Array.isArray(res.plans) && res.plans.length > 0) setPlans(res.plans);
         if (typeof res.trialMessages === 'number') setTrialMessages(res.trialMessages);
+        if (typeof res.trialDays === 'number') setTrialDays(res.trialDays);
         if (res.salesWhatsappPhone) setSalesPhone(res.salesWhatsappPhone);
       })
       .catch(() => undefined);
@@ -204,7 +206,7 @@ export default function HomePage() {
     }
     setMode('register');
     setSelectedPlanNotice(
-      `Crie sua loja grátis agora com ${trialMessages} mensagens de teste e depois ative o ${plan.name} (${formatBrl(plan.priceMonthly)}/mês) direto pelo seu painel!`,
+      `Crie sua loja grátis agora com ${trialDays} dias sem cartão (${trialMessages} mensagens) e depois ative o ${plan.name} (${formatBrl(plan.priceMonthly)}/mês) direto pelo seu painel!`,
     );
     document.getElementById('acesso')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
@@ -298,7 +300,7 @@ export default function HomePage() {
 
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs font-semibold text-slate-500 dark:text-slate-400 pt-1">
               <span className="inline-flex items-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 text-emerald-500" /> {trialMessages} mensagens grátis para testar
+                <CheckCircle2 className="w-4 h-4 text-emerald-500" /> {trialDays} dias grátis sem cartão ({trialMessages} msgs)
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4 text-emerald-500" /> Trava automática de limite (zero surpresa)
@@ -468,10 +470,15 @@ export default function HomePage() {
                 <span>
                   {mode === 'login'
                     ? 'Entrar no Painel'
-                    : `Criar Conta (${trialMessages} msgs grátis)`}
+                    : `Criar Conta (${trialDays} dias • ${trialMessages} msgs)`}
                 </span>
                 {!loading && <ArrowRight className="w-4 h-4" />}
               </button>
+              {mode === 'register' && (
+                <p className="text-[11px] text-center text-slate-500 dark:text-slate-400">
+                  Sem cartão de crédito. Teste grátis por {trialDays} dias ou {trialMessages} mensagens.
+                </p>
+              )}
             </form>
           </div>
         </section>

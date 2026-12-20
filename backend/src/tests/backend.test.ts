@@ -377,3 +377,30 @@ test('clampIncomingText trunca textos longos em 2000 caracteres', () => {
   assert.ok(clamped);
   assert.equal(clamped.length, MAX_INCOMING_TEXT_CHARS);
 });
+
+test('checkStoreMessageAllowance controla teste grátis de 10 dias / 500 mensagens e expiração', () => {
+  const future = new Date(Date.now() + 10 * 86_400_000).toISOString();
+  const past = new Date(Date.now() - 60_000).toISOString();
+
+  assert.deepEqual(
+    checkStoreMessageAllowance({
+      is_unlimited: false,
+      plan_status: 'active',
+      monthly_message_limit: 500,
+      messages_used_cycle: 120,
+      plan_period_end: future,
+    }),
+    { allowed: true, remaining: 380 },
+  );
+
+  assert.deepEqual(
+    checkStoreMessageAllowance({
+      is_unlimited: false,
+      plan_status: 'active',
+      monthly_message_limit: 500,
+      messages_used_cycle: 10,
+      plan_period_end: past,
+    }),
+    { allowed: false, reason: 'plan_expired', remaining: 0 },
+  );
+});

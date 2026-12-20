@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { config } from '../config.js';
 import { pool, withTransaction } from '../db/pool.js';
 import { requireAuth } from '../middleware/auth.js';
 import { hashPassword, sanitizePhone, signJwt, verifyPassword } from '../utils/crypto.js';
@@ -37,10 +38,22 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     try {
       const result = await withTransaction(async (client) => {
         const storeRes = await client.query(
-          `INSERT INTO stores (slug, name, niche, owner_phone, evolution_instance)
-           VALUES ($1, $2, $3, $4, $5)
-           RETURNING id, slug, name, niche, primary_color, ai_enabled, owner_phone, evolution_instance`,
-          [data.slug, data.storeName.trim(), data.niche, sanitizePhone(data.ownerPhone), instanceName],
+          `INSERT INTO stores (
+             slug, name, niche, owner_phone, evolution_instance,
+             plan_slug, monthly_message_limit, messages_used_cycle, is_unlimited, plan_status, plan_period_end
+           )
+           VALUES ($1, $2, $3, $4, $5, 'trial', $6, 0, FALSE, 'active', NOW() + make_interval(days => $7))
+           RETURNING id, slug, name, niche, primary_color, ai_enabled, owner_phone, evolution_instance,
+                     plan_slug, monthly_message_limit, plan_period_end`,
+          [
+            data.slug,
+            data.storeName.trim(),
+            data.niche,
+            sanitizePhone(data.ownerPhone),
+            instanceName,
+            config.trialMessageLimit,
+            Math.max(1, config.trialDays),
+          ],
         );
         const store = storeRes.rows[0];
         const userRes = await client.query(

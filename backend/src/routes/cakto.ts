@@ -47,6 +47,7 @@ export async function caktoRoutes(app: FastifyInstance): Promise<void> {
       priceMonthly: plan.priceMonthly,
       priceCents: plan.priceCents,
       messagesPerMonth: plan.messagesPerMonth,
+      maxImages: plan.maxImages,
       popular: plan.popular,
       badge: plan.badge,
       features: plan.features,
@@ -57,6 +58,7 @@ export async function caktoRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({
       provider: 'cakto',
       trialMessages: config.trialMessageLimit,
+      trialDays: config.trialDays,
       salesWhatsappPhone: config.salesWhatsappPhone,
       plans,
     });

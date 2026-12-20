@@ -276,7 +276,12 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
 
   const allowance = checkStoreMessageAllowance(store);
   if (!allowance.allowed) {
-    const nextStatus = allowance.reason === 'plan_canceled' ? 'canceled' : 'limit_reached';
+    const nextStatus =
+      allowance.reason === 'plan_canceled'
+        ? 'canceled'
+        : allowance.reason === 'plan_expired'
+          ? 'expired'
+          : 'limit_reached';
     await pool.query(
       `UPDATE stores SET plan_status = $1, updated_at = NOW() WHERE id = $2 AND is_unlimited = FALSE`,
       [nextStatus, store.id],
@@ -289,10 +294,14 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
       const wp = (store.whatsapp_provider || config.whatsappProvider) as WhatsAppProvider;
       const tok = decryptSecret(store.whatsapp_token_enc as string | null);
       const alertText =
-        `⚠️ *Limite de mensagens atingido*\n\n` +
-        `Loja: *${store.name}*\n` +
-        `Você utilizou *${store.messages_used_cycle ?? 0}/${store.monthly_message_limit ?? 0}* mensagens do seu plano atual e a IA foi pausada automaticamente para evitar gastos extras.\n\n` +
-        `Para liberar na hora, renove ou faça upgrade no seu painel:\n${config.publicAppUrl}/painel`;
+        allowance.reason === 'plan_expired'
+          ? `⏰ *Seu teste grátis de ${config.trialDays} dias terminou!*\n\n` +
+            `Loja: *${store.name}*\n` +
+            `A IA foi pausada automaticamente. Escolha seu plano (Pix ou Cartão) no painel para continuar vendendo 24h:\n${config.publicAppUrl}/painel`
+          : `⚠️ *Limite de mensagens atingido*\n\n` +
+            `Loja: *${store.name}*\n` +
+            `Você utilizou *${store.messages_used_cycle ?? 0}/${store.monthly_message_limit ?? 0}* mensagens do seu plano atual e a IA foi pausada automaticamente para evitar gastos extras.\n\n` +
+            `Para liberar na hora, renove ou faça upgrade no seu painel:\n${config.publicAppUrl}/painel`;
       void sendText(wp, msg.instance, String(store.owner_phone), alertText, tok);
     }
     return;

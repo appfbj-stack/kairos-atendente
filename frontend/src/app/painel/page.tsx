@@ -22,6 +22,7 @@ import {
   QrCode,
   RefreshCw,
   Save,
+  Star,
   Store as StoreIcon,
   Trash2,
   Upload,
@@ -57,7 +58,7 @@ const STATUS_BADGE: Record<Order['status'], string> = {
   cancelado: 'bg-rose-100 text-rose-900 dark:bg-rose-900/50 dark:text-rose-200',
 };
 
-const MAX_DIM = 1080;
+const MAX_DIM = 900;
 
 async function fileToCompressedDataUrl(file: File): Promise<string> {
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
@@ -110,7 +111,7 @@ async function fileToCompressedDataUrl(file: File): Promise<string> {
     const pngUrl = canvas.toDataURL('image/png');
     if (pngUrl.length < 2.2 * 1024 * 1024) return pngUrl;
   }
-  return canvas.toDataURL('image/jpeg', 0.85);
+  return canvas.toDataURL('image/jpeg', 0.78);
 }
 
 function parseDecimalPrice(raw: string): number {
@@ -141,6 +142,11 @@ export default function PainelPage() {
   const [plans, setPlans] = useState<PlanCatalogItem[]>([]);
   const [salesPhone, setSalesPhone] = useState('5515991522240');
   const [loadingUsage, setLoadingUsage] = useState(false);
+  const [dismissedBlockModal, setDismissedBlockModal] = useState(false);
+  const [fbRating, setFbRating] = useState(5);
+  const [fbComment, setFbComment] = useState('');
+  const [fbSending, setFbSending] = useState(false);
+  const [fbSent, setFbSent] = useState(false);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [toast, setToast] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -253,7 +259,10 @@ export default function PainelPage() {
       setProducts(prodsRes.products);
       setOrders(ordsRes.orders);
       setConversations(convsRes.conversations);
-      if (usageRes) setUsage(usageRes);
+      if (usageRes) {
+        setUsage(usageRes);
+        if (usageRes.plan?.hasFeedback) setFbSent(true);
+      }
       if (plansRes) {
         setPlans(plansRes.plans);
         if (plansRes.salesWhatsappPhone) setSalesPhone(plansRes.salesWhatsappPhone);
@@ -301,12 +310,31 @@ export default function PainelPage() {
     try {
       const res = await api.store.usage();
       setUsage(res);
+      if (res.plan?.hasFeedback) setFbSent(true);
     } catch {
       // Silencioso
     } finally {
       setLoadingUsage(false);
     }
   }, []);
+
+  const handleSendFeedback = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFbSending(true);
+    try {
+      await api.store.sendFeedback({
+        rating: fbRating,
+        comment: fbComment.trim() || null,
+        context: usage?.plan?.blockReason || 'trial_expired',
+      });
+      setFbSent(true);
+      notify('Obrigado pelo seu feedback!');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível enviar o feedback.');
+    } finally {
+      setFbSending(false);
+    }
+  };
 
   useEffect(() => {
     if (tab !== 'pedidos') return;
@@ -1048,6 +1076,49 @@ export default function PainelPage() {
       </header>
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-6 space-y-5">
+        {usage?.plan && !usage.plan.isUnlimited && !usage.isMaster && usage.plan.blocked && (
+          <div className="rounded-2xl bg-rose-600 text-white px-4 py-3 text-xs sm:text-sm font-bold flex flex-wrap items-center justify-between gap-2 shadow-md">
+            <span>
+              {usage.plan.blockReason === 'plan_expired'
+                ? '⏰ Seu teste grátis de 10 dias terminou — a IA foi pausada automaticamente.'
+                : usage.plan.blockReason === 'plan_canceled'
+                  ? '⚠️ Sua assinatura está pausada ou cancelada — a IA foi pausada.'
+                  : '⚠️ Você atingiu o limite de mensagens do seu plano — a IA foi pausada.'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setDismissedBlockModal(false)}
+              className="px-3 py-1.5 rounded-xl bg-white text-rose-700 text-xs font-extrabold hover:bg-rose-50"
+            >
+              Escolher plano e liberar
+            </button>
+          </div>
+        )}
+
+        {usage?.plan &&
+          !usage.plan.isUnlimited &&
+          !usage.isMaster &&
+          !usage.plan.blocked &&
+          usage.plan.slug === 'trial' && (
+            <div className="rounded-2xl bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-teal-900 dark:text-teal-200">
+                🎉 <strong>Teste grátis sem cartão:</strong>{' '}
+                {usage.plan.daysRemaining !== null && usage.plan.daysRemaining !== undefined
+                  ? `restam ${usage.plan.daysRemaining} dia(s) • `
+                  : ''}
+                {(usage.plan.remainingMessages ?? 0).toLocaleString('pt-BR')} /{' '}
+                {(usage.plan.messageLimit ?? 500).toLocaleString('pt-BR')} mensagens disponíveis
+              </span>
+              <button
+                type="button"
+                onClick={() => setTab('pedidos')}
+                className="font-extrabold text-teal-700 dark:text-teal-300 hover:underline"
+              >
+                Ver planos →
+              </button>
+            </div>
+          )}
+
         {error && (
           <div className="rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 px-4 py-3 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
             <span>{error}</span>
@@ -1900,6 +1971,170 @@ export default function PainelPage() {
           </div>
         )}
       </main>
+
+      {/* Pop-up de conversão e feedback quando teste expira ou limite é atingido */}
+      {usage?.plan &&
+        !usage.plan.isUnlimited &&
+        !usage.isMaster &&
+        usage.plan.blocked &&
+        !dismissedBlockModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4 overflow-y-auto">
+            <div className="w-full max-w-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl p-6 sm:p-7 space-y-5 my-auto">
+              <div className="space-y-1.5 text-center">
+                <span className="inline-flex items-center px-3 py-1 rounded-full bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200 text-xs font-bold">
+                  IA pausada automaticamente
+                </span>
+                <h2 className="text-xl sm:text-2xl font-black tracking-tight">
+                  {usage.plan.blockReason === 'plan_expired'
+                    ? 'Seus 10 dias de teste grátis terminaram!'
+                    : usage.plan.blockReason === 'plan_canceled'
+                      ? 'Sua assinatura está pausada ou cancelada'
+                      : 'Você usou todas as mensagens do seu plano!'}
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 max-w-xl mx-auto">
+                  Escolha um dos planos abaixo para continuar atendendo seus clientes 24h no WhatsApp. Pagamento seguro via <strong>Pix ou Cartão</strong> pela Cakto com liberação automática em segundos.
+                </p>
+              </div>
+
+              {plans.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {plans.map((p) => {
+                    const href =
+                      p.checkoutUrl ||
+                      `https://wa.me/${salesPhone}?text=${encodeURIComponent(`Olá! Quero ativar o ${p.name} (${p.messagesPerMonth} msgs/mês - ${formatBrl(p.priceMonthly)}) na minha loja ${store?.name || ''}.`)}`;
+                    return (
+                      <div
+                        key={p.slug}
+                        className={`rounded-2xl border p-4 flex flex-col gap-2 ${
+                          p.popular
+                            ? 'border-2 border-teal-500 bg-teal-50/40 dark:bg-teal-950/30'
+                            : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <p className="font-extrabold text-sm">{p.name}</p>
+                          {p.popular && (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-teal-600 text-white font-bold">
+                              Popular
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-2xl font-black text-teal-700 dark:text-teal-400">
+                          {formatBrl(p.priceMonthly)}
+                          <span className="text-xs font-semibold text-slate-500">/mês</span>
+                        </p>
+                        <p className="text-xs text-slate-600 dark:text-slate-300">
+                          <strong>{p.messagesPerMonth.toLocaleString('pt-BR')}</strong> msgs/mês
+                          {p.maxImages ? ` • ${p.maxImages} fotos` : ''}
+                        </p>
+                        <a
+                          href={href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() =>
+                            trackPixelEvent('InitiateCheckout', {
+                              content_name: p.name,
+                              value: p.priceMonthly,
+                              currency: 'BRL',
+                            })
+                          }
+                          className={`mt-auto w-full py-2.5 rounded-xl text-center text-xs font-extrabold transition ${
+                            p.popular
+                              ? 'bg-teal-600 hover:bg-teal-700 text-white'
+                              : 'bg-slate-900 hover:bg-slate-800 dark:bg-teal-700 dark:hover:bg-teal-600 text-white'
+                          }`}
+                        >
+                          Assinar com Pix ou Cartão
+                        </a>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Feedback opcional */}
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-4 space-y-2.5">
+                {fbSent ? (
+                  <div className="flex items-center gap-2 text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Obrigado pelo seu feedback! Isso ajuda muito a melhorar o Kairós Atendente.</span>
+                  </div>
+                ) : (
+                  <form onSubmit={(e) => void handleSendFeedback(e)} className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-extrabold">Gostou da experiência? Deixe seu feedback (opcional)</p>
+                      <div className="flex items-center gap-1">
+                        {[1, 2, 3, 4, 5].map((star) => (
+                          <button
+                            key={star}
+                            type="button"
+                            onClick={() => setFbRating(star)}
+                            aria-label={`Nota ${star}`}
+                            className="p-0.5 transition hover:scale-110"
+                          >
+                            <Star
+                              className={`w-5 h-5 ${
+                                star <= fbRating
+                                  ? 'fill-amber-400 text-amber-400'
+                                  : 'text-slate-300 dark:text-slate-600'
+                              }`}
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <textarea
+                      rows={2}
+                      value={fbComment}
+                      onChange={(e) => setFbComment(e.target.value)}
+                      placeholder="Conte o que mais gostou ou o que podemos melhorar..."
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={fbSending}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-xs font-bold"
+                      >
+                        {fbSending && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        <span>Enviar feedback</span>
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-100 dark:border-slate-800">
+                <a
+                  href={`https://wa.me/${salesPhone}?text=${encodeURIComponent('Olá! Meu teste terminou e quero ajuda para escolher meu plano no Kairós Atendente.')}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs font-bold text-emerald-600 hover:underline"
+                >
+                  Tirar dúvidas no WhatsApp →
+                </a>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void refreshUsage()}
+                    disabled={loadingUsage}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingUsage ? 'animate-spin' : ''}`} />
+                    <span>Já paguei — Verificar liberação</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDismissedBlockModal(true)}
+                    className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                  >
+                    Ver painel (IA pausada)
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
       {toast && (
         <div className="fixed bottom-4 right-4 z-50 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold shadow-xl">

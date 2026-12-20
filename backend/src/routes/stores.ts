@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { config } from '../config.js';
 import { pool } from '../db/pool.js';
 import { requireAuth } from '../middleware/auth.js';
-import { getStoreImageLimit } from '../services/caktoService.js';
+import { checkStoreMessageAllowance, getStoreImageLimit } from '../services/caktoService.js';
 import {
   ensureSessionAndGetQr,
   getConnectionStatus,
@@ -180,7 +180,7 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
   /** Consumo de mensagens, armazenamento e (somente Master) tokens/custo real */
   app.get('/api/store/usage', { preHandler: requireAuth }, async (req, reply) => {
     const isMaster = req.auth!.role === 'superadmin';
-    const [storeRes, aggRes, recentRes, convCountRes, imagesUsed] = await Promise.all([
+    const [storeRes, aggRes, recentRes, convCountRes, fbCountRes, imagesUsed] = await Promise.all([
       pool.query(
         `SELECT plan_slug, monthly_message_limit, messages_used_cycle, is_unlimited, plan_status, plan_period_end
          FROM stores
@@ -222,6 +222,10 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
         `SELECT COUNT(*)::int AS total FROM conversations WHERE store_id = $1`,
         [req.auth!.storeId],
       ),
+      pool.query(
+        `SELECT COUNT(*)::int AS total FROM store_feedbacks WHERE store_id = $1`,
+        [req.auth!.storeId],
+      ),
       countAndPruneStoreUploads(req.auth!.storeId),
     ]);
 
@@ -230,6 +234,14 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
     const messagesUsed = Number(sRow.messages_used_cycle) || 0;
     const messageLimit = isUnlimited ? null : (Number(sRow.monthly_message_limit) || 0);
     const remainingMessages = isUnlimited ? null : Math.max(0, (messageLimit ?? 0) - messagesUsed);
+    const allowance = checkStoreMessageAllowance(sRow);
+    const daysRemaining =
+      !isUnlimited && sRow.plan_period_end
+        ? Math.max(
+            0,
+            Math.ceil((new Date(String(sRow.plan_period_end)).getTime() - Date.now()) / 86_400_000),
+          )
+        : null;
     const imageLimit = isMaster
       ? null
       : getStoreImageLimit(sRow.plan_slug as string | undefined, isUnlimited);
@@ -246,6 +258,10 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
         messageLimit,
         remainingMessages,
         periodEnd: sRow.plan_period_end ?? null,
+        blocked: !allowance.allowed,
+        blockReason: allowance.allowed ? null : (allowance.reason ?? 'limit_reached'),
+        daysRemaining,
+        hasFeedback: (Number(fbCountRes.rows[0]?.total) || 0) > 0,
       },
       messages: {
         today: Number(r.today_calls) || 0,
@@ -298,5 +314,26 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
       },
       recent: recentRes.rows,
     });
+  });
+
+  /** Envio de feedback da loja (ex.: ao encerrar o teste grátis de 10 dias) */
+  app.post('/api/store/feedback', { preHandler: requireAuth }, async (req, reply) => {
+    const schema = z.object({
+      rating: z.number().int().min(1).max(5),
+      comment: z.string().max(1000).nullable().optional(),
+      context: z.string().max(40).default('trial_expired'),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'validation_error', message: 'Selecione uma nota de 1 a 5 estrelas.' });
+    }
+    const { rating, comment, context } = parsed.data;
+    const res = await pool.query(
+      `INSERT INTO store_feedbacks (store_id, rating, comment, context)
+       VALUES ($1, $2, $3, $4)
+       RETURNING id, store_id, rating, comment, context, created_at`,
+      [req.auth!.storeId, rating, comment?.trim() || null, context],
+    );
+    return reply.code(201).send({ ok: true, feedback: res.rows[0] });
   });
 }

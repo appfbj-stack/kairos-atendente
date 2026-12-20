@@ -128,6 +128,7 @@ export interface PlanCatalogItem {
 export interface PlansResponse {
   provider: 'cakto';
   trialMessages: number;
+  trialDays?: number;
   salesWhatsappPhone: string;
   plans: PlanCatalogItem[];
 }
@@ -140,6 +141,10 @@ export interface StorePlanState {
   messageLimit: number | null;
   remainingMessages: number | null;
   periodEnd: string | null;
+  blocked?: boolean;
+  blockReason?: 'plan_expired' | 'limit_reached' | 'plan_canceled' | null;
+  daysRemaining?: number | null;
+  hasFeedback?: boolean;
 }
 
 export interface StoreUsageResponse {
@@ -344,6 +349,8 @@ export const api = {
         phone: string | null;
       }>('GET', '/api/store/whatsapp/status'),
     usage: () => apiRequest<StoreUsageResponse>('GET', '/api/store/usage'),
+    sendFeedback: (payload: { rating: number; comment?: string | null; context?: string }) =>
+      apiRequest<{ ok: boolean }>('POST', '/api/store/feedback', payload),
   },
 
   uploads: {

@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { config } from '../config.js';
 import { pool } from '../db/pool.js';
 import { requireSuperAdmin } from '../middleware/auth.js';
 
@@ -19,7 +20,7 @@ const updateStorePlanSchema = z.object({
 });
 
 const PLAN_DEFAULT_LIMITS: Record<string, number | null> = {
-  trial: 30,
+  trial: config.trialMessageLimit,
   basico: 1000,
   pro: 1600,
   escala: 3000,
@@ -126,7 +127,10 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       }
       if (d.monthlyMessageLimit === undefined) {
         fields.push(`monthly_message_limit = $${idx++}`);
-        values.push(PLAN_DEFAULT_LIMITS[d.planSlug] ?? 30);
+        values.push(PLAN_DEFAULT_LIMITS[d.planSlug] ?? config.trialMessageLimit);
+      }
+      if (d.planSlug === 'trial') {
+        fields.push(`plan_period_end = NOW() + make_interval(days => ${Math.max(1, config.trialDays)})`);
       }
       fields.push(`plan_status = 'active'`);
       fields.push(`limit_notified_at = NULL`);
@@ -240,5 +244,24 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       LIMIT 100
     `);
     return reply.send({ orders: res.rows });
+  });
+
+  app.get('/api/admin/feedbacks', { preHandler: requireSuperAdmin }, async (_req, reply) => {
+    const res = await pool.query(`
+      SELECT
+        f.id,
+        f.store_id,
+        s.name AS store_name,
+        s.slug AS store_slug,
+        f.rating,
+        f.comment,
+        f.context,
+        f.created_at
+      FROM store_feedbacks f
+      JOIN stores s ON s.id = f.store_id
+      ORDER BY f.created_at DESC
+      LIMIT 50
+    `);
+    return reply.send({ feedbacks: res.rows });
   });
 }
