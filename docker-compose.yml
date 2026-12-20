@@ -29,6 +29,16 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    mem_limit: 384m
+    cpus: 0.75
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
       - kairos-vendedor-net
 
@@ -79,8 +89,6 @@ services:
       CAKTO_PLAN_ESCALA_CHECKOUT_URL: ${CAKTO_PLAN_ESCALA_CHECKOUT_URL:-}
       CAKTO_PLAN_ESCALA_PRODUCT_ID: ${CAKTO_PLAN_ESCALA_PRODUCT_ID:-}
       CAKTO_PLAN_ESCALA_OFFER_ID: ${CAKTO_PLAN_ESCALA_OFFER_ID:-}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:3251:3251"
     volumes:
@@ -90,6 +98,16 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
+    mem_limit: 384m
+    cpus: 1.0
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
       - kairos-vendedor-net
 
@@ -109,6 +127,16 @@ services:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-https://atendente.kairostecnologia.cloud/api}
     ports:
       - "127.0.0.1:3252:3252"
+    mem_limit: 256m
+    cpus: 0.75
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
       - kairos-vendedor-net
 
@@ -145,6 +173,16 @@ services:
       - "127.0.0.1:3253:8080"
     volumes:
       - kairos_vendedor_evolution_instances:/evolution/instances
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
       - kairos-vendedor-net
 
