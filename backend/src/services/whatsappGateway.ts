@@ -280,8 +280,48 @@ function orkesioHeaders(token: string): Record<string, string> {
   };
 }
 
-function resolveOrkesioToken(instanceToken?: string | null): string {
-  return (instanceToken ?? '').trim() || config.orkesioInstanceToken.trim();
+export function resolveOrkesioToken(
+  instanceToken?: string | null,
+  allowServerDefault = false,
+): string {
+  const own = (instanceToken ?? '').trim();
+  if (own) return own;
+  return allowServerDefault ? config.orkesioInstanceToken.trim() : '';
+}
+
+const PRIVATE_IPV4_RE =
+  /^(127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.)/;
+const INTERNAL_HOSTNAMES = new Set([
+  'localhost',
+  'postgres',
+  'backend',
+  'frontend',
+  'evolution',
+  'redis',
+  'host.docker.internal',
+]);
+
+/**
+ * Bloqueia URLs internas/privadas/não-HTTP para prevenir SSRF ao baixar mídias.
+ */
+export function isSafePublicHttpUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host) return false;
+    if (INTERNAL_HOSTNAMES.has(host)) return false;
+    if (host.endsWith('.local') || host.endsWith('.internal')) return false;
+    if (host === '::1' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80')) {
+      return false;
+    }
+    if (PRIVATE_IPV4_RE.test(host)) return false;
+    // Bloqueia hostnames internos de container sem ponto (ex.: "api", "db")
+    if (!host.includes('.') && !host.includes(':')) return false;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function wahaHeaders(): Record<string, string> {
@@ -334,16 +374,18 @@ export async function ensureSessionAndGetQr(
   instanceName: string,
   webhookUrl: string,
   instanceToken?: string | null,
+  allowDefaultOrkesio = false,
 ): Promise<QrResult> {
   if (provider === 'orkesio') {
-    const token = resolveOrkesioToken(instanceToken);
+    const token = resolveOrkesioToken(instanceToken, allowDefaultOrkesio);
     if (!token) {
       return {
         connected: false,
         status: 'ERROR',
         qrBase64: null,
         qrText: null,
-        error: 'Token Orkesio/UAZAPI não configurado.',
+        error:
+          'Informe seu token próprio da Orkesio na aba Minha Loja ou selecione Evolution API (QR Code grátis incluso).',
       };
     }
 
@@ -672,9 +714,10 @@ export async function getConnectionStatus(
   provider: WhatsAppProvider,
   instanceName: string,
   instanceToken?: string | null,
+  allowDefaultOrkesio = false,
 ): Promise<ConnectionStatusResult> {
   if (provider === 'orkesio') {
-    const token = resolveOrkesioToken(instanceToken);
+    const token = resolveOrkesioToken(instanceToken, allowDefaultOrkesio);
     if (!token) {
       return { connected: false, status: 'TOKEN_MISSING', phone: null };
     }
@@ -730,12 +773,13 @@ export async function sendText(
   phone: string,
   text: string,
   instanceToken?: string | null,
+  allowDefaultOrkesio = false,
 ): Promise<boolean> {
   const cleanPhone = sanitizePhone(phone);
   if (!cleanPhone || !text.trim()) return false;
 
   if (provider === 'orkesio') {
-    const token = resolveOrkesioToken(instanceToken);
+    const token = resolveOrkesioToken(instanceToken, allowDefaultOrkesio);
     if (!token) return false;
     const res = await fetch(`${config.orkesioApiUrl}/send/text`, {
       method: 'POST',
@@ -798,6 +842,7 @@ export async function downloadMediaBase64(
   kind: 'audio' | 'image',
   fallbackUrl?: string | null,
   instanceToken?: string | null,
+  allowDefaultOrkesio = false,
 ): Promise<DownloadedMedia | null> {
   const defaultMime = kind === 'audio' ? 'audio/mpeg' : 'image/jpeg';
 
@@ -806,7 +851,7 @@ export async function downloadMediaBase64(
   }
 
   if (provider === 'orkesio' && messageId) {
-    const token = resolveOrkesioToken(instanceToken);
+    const token = resolveOrkesioToken(instanceToken, allowDefaultOrkesio);
     if (token) {
       const payload =
         kind === 'audio'
@@ -833,7 +878,11 @@ export async function downloadMediaBase64(
     }
   }
 
-  if (fallbackUrl && fallbackUrl.startsWith('http') && !fallbackUrl.toLowerCase().includes('.enc')) {
+  if (
+    fallbackUrl &&
+    isSafePublicHttpUrl(fallbackUrl) &&
+    !fallbackUrl.toLowerCase().includes('.enc')
+  ) {
     const res = await fetch(fallbackUrl, { signal: AbortSignal.timeout(10000) }).catch(() => null);
     if (res && res.ok) {
       const buf = Buffer.from(await res.arrayBuffer());

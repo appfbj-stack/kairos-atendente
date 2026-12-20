@@ -279,12 +279,23 @@ export default function HomePage() {
             </p>
 
             <div className="flex flex-wrap gap-3">
-              <a
-                href="#planos"
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('register');
+                  setError(null);
+                  document.getElementById('acesso')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }}
                 className="inline-flex items-center gap-2 px-6 py-3.5 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold text-sm shadow-lg shadow-teal-600/20 transition"
               >
-                <span>Ver Planos (a partir de R$ 49,47)</span>
+                <span>Testar {trialDays} Dias Grátis</span>
                 <ArrowRight className="w-4 h-4" />
+              </button>
+              <a
+                href="#planos"
+                className="inline-flex items-center gap-2 px-5 py-3.5 rounded-2xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 font-extrabold text-sm transition"
+              >
+                <span>Ver Planos</span>
               </a>
               <a
                 href={generalDoubtUrl}
@@ -628,7 +639,7 @@ export default function HomePage() {
                 Escolha a franquia ideal para o seu WhatsApp
               </h2>
               <p className="text-sm text-slate-600 dark:text-slate-400">
-                Todos os planos incluem áudio, imagem, 14 templates e Mini-Loja. Ao atingir o limite de mensagens, a IA pausa automaticamente até renovar ou fazer upgrade pela <strong>Cakto</strong>.
+                <strong>Comece grátis por {trialDays} dias sem cartão ({trialMessages} mensagens incluídas).</strong> Depois escolha seu plano: todos incluem áudio, imagem, 14 templates e Mini-Loja, com trava automática e renovação pela <strong>Cakto</strong>.
               </p>
             </div>
 
@@ -658,8 +669,9 @@ export default function HomePage() {
                         >
                           {plan.badge}
                         </span>
-                        <span className="text-xs font-extrabold text-teal-600 dark:text-teal-400">
+                        <span className="text-xs font-extrabold text-teal-600 dark:text-teal-400 text-right">
                           {plan.messagesPerMonth.toLocaleString('pt-BR')} msgs/mês
+                          {plan.maxImages ? ` • até ${plan.maxImages} fotos` : ''}
                         </span>
                       </div>
 

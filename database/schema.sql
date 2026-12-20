@@ -35,8 +35,8 @@ CREATE TABLE IF NOT EXISTS stores (
   delivery_fee        JSONB NOT NULL DEFAULT '{"type":"fixed","amount":10.00}'::jsonb,
   pix_provider        VARCHAR(30) NOT NULL DEFAULT 'mock', -- mercadopago | asaas | mock
   pix_api_key_enc     TEXT,                                -- criptografado AES-256-GCM
-  whatsapp_provider   VARCHAR(20) NOT NULL DEFAULT 'orkesio', -- orkesio | evolution | waha
-  whatsapp_token_enc  TEXT,                                   -- token Orkesio/UAZAPI por loja (AES-256-GCM)
+  whatsapp_provider   VARCHAR(20) NOT NULL DEFAULT 'evolution', -- evolution | orkesio | waha
+  whatsapp_token_enc  TEXT,                                     -- token Orkesio/UAZAPI por loja (AES-256-GCM)
   evolution_instance  VARCHAR(120) UNIQUE,                 -- nome da sessão/instância
   ai_enabled            BOOLEAN NOT NULL DEFAULT TRUE,
   plan_slug             VARCHAR(30) NOT NULL DEFAULT 'trial', -- trial | basico | pro | escala | ilimitado
@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS stores (
 );
 
 ALTER TABLE stores ADD COLUMN IF NOT EXISTS whatsapp_token_enc TEXT;
+ALTER TABLE stores ALTER COLUMN whatsapp_provider SET DEFAULT 'evolution';
 ALTER TABLE stores ADD COLUMN IF NOT EXISTS plan_slug VARCHAR(30) NOT NULL DEFAULT 'trial';
 ALTER TABLE stores ADD COLUMN IF NOT EXISTS monthly_message_limit INTEGER DEFAULT 500;
 ALTER TABLE stores ALTER COLUMN monthly_message_limit SET DEFAULT 500;

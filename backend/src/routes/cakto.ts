@@ -232,7 +232,7 @@ export async function caktoRoutes(app: FastifyInstance): Promise<void> {
         `Plano ativado: *${result.plan.name}*\n` +
         `Franquia liberada: *${result.plan.messagesPerMonth.toLocaleString('pt-BR')} mensagens/mês*\n\n` +
         `Sua IA já está ativa e atendendo no WhatsApp!\nPainel: ${config.publicAppUrl}/painel`;
-      void sendText(wp, instance, String(s.owner_phone), msg, token);
+      void sendText(wp, instance, String(s.owner_phone), msg, token, Boolean(s.is_unlimited));
     }
 
     return reply.send({

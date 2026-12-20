@@ -25,7 +25,10 @@ const loginSchema = z.object({
 });
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
-  app.post('/api/auth/register', async (req, reply) => {
+  app.post(
+    '/api/auth/register',
+    { config: { rateLimit: { max: 5, timeWindow: '15 minutes' } } },
+    async (req, reply) => {
     const parsed = registerSchema.safeParse(req.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: 'validation_error', details: parsed.error.flatten() });
@@ -39,12 +42,12 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       const result = await withTransaction(async (client) => {
         const storeRes = await client.query(
           `INSERT INTO stores (
-             slug, name, niche, owner_phone, evolution_instance,
+             slug, name, niche, owner_phone, evolution_instance, whatsapp_provider,
              plan_slug, monthly_message_limit, messages_used_cycle, is_unlimited, plan_status, plan_period_end
            )
-           VALUES ($1, $2, $3, $4, $5, 'trial', $6, 0, FALSE, 'active', NOW() + make_interval(days => $7))
+           VALUES ($1, $2, $3, $4, $5, 'evolution', 'trial', $6, 0, FALSE, 'active', NOW() + make_interval(days => $7))
            RETURNING id, slug, name, niche, primary_color, ai_enabled, owner_phone, evolution_instance,
-                     plan_slug, monthly_message_limit, plan_period_end`,
+                     whatsapp_provider, plan_slug, monthly_message_limit, plan_period_end`,
           [
             data.slug,
             data.storeName.trim(),
@@ -83,7 +86,10 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  app.post('/api/auth/login', async (req, reply) => {
+  app.post(
+    '/api/auth/login',
+    { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    async (req, reply) => {
     const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: 'validation_error', details: parsed.error.flatten() });

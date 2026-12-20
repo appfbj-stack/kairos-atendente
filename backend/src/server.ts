@@ -16,11 +16,39 @@ import { uploadRoutes } from './routes/uploads.js';
 import { webhookRoutes } from './routes/webhooks.js';
 
 export async function buildServer() {
-  const app = Fastify({ logger: config.nodeEnv !== 'test', bodyLimit: 5 * 1024 * 1024 });
+  const app = Fastify({
+    logger: config.nodeEnv !== 'test',
+    bodyLimit: 5 * 1024 * 1024,
+    trustProxy: true,
+  });
 
   await app.register(helmet, { contentSecurityPolicy: false });
-  await app.register(cors, { origin: true, credentials: true });
-  await app.register(rateLimit, { max: 120, timeWindow: '1 minute' });
+
+  const allowedOrigins = new Set([
+    config.publicAppUrl,
+    'http://localhost:3252',
+    'http://127.0.0.1:3252',
+  ]);
+  await app.register(cors, {
+    credentials: true,
+    origin: (origin, cb) => {
+      if (!origin || allowedOrigins.has(origin.replace(/\/+$/, ''))) {
+        cb(null, true);
+        return;
+      }
+      cb(null, false);
+    },
+  });
+
+  await app.register(rateLimit, {
+    max: 120,
+    timeWindow: '1 minute',
+    keyGenerator: (req) => {
+      const cfIp = req.headers['cf-connecting-ip'];
+      if (typeof cfIp === 'string' && cfIp.trim()) return cfIp.trim();
+      return req.ip;
+    },
+  });
 
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
     (req as unknown as { rawBody?: string }).rawBody = typeof body === 'string' ? body : String(body);
@@ -28,7 +56,9 @@ export async function buildServer() {
       const parsed = typeof body === 'string' && body.length > 0 ? JSON.parse(body) : {};
       done(null, parsed);
     } catch (err) {
-      done(err as Error, undefined);
+      const badJsonErr = err as Error & { statusCode?: number };
+      badJsonErr.statusCode = 400;
+      done(badJsonErr, undefined);
     }
   });
 
@@ -57,6 +87,14 @@ export async function buildServer() {
 }
 
 async function start() {
+  if (config.nodeEnv === 'production') {
+    if (!config.jwtSecret || config.jwtSecret.includes('dev_only')) {
+      throw new Error('JWT_SECRET inseguro ou ausente em produção.');
+    }
+    if (!config.encryptionKeyHex || config.encryptionKeyHex.startsWith('0123456789abcdef')) {
+      throw new Error('ENCRYPTION_KEY insegura ou ausente em produção.');
+    }
+  }
   const app = await buildServer();
   const cron = startReservationExpiryCron(60_000);
 

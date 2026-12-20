@@ -12,7 +12,12 @@ import {
 import { createDynamicPix, parsePixWebhook } from '../services/pixProvider.js';
 import { calculateDeliveryFee } from '../services/stockService.js';
 import { validateAndDecodeImageDataUrl } from '../routes/uploads.js';
-import { normalizePhoneFromJid, parseIncomingWebhook } from '../services/whatsappGateway.js';
+import {
+  isSafePublicHttpUrl,
+  normalizePhoneFromJid,
+  parseIncomingWebhook,
+  resolveOrkesioToken,
+} from '../services/whatsappGateway.js';
 import { decryptSecret, encryptSecret, verifyHmacSha256 } from '../utils/crypto.js';
 
 test('encryptSecret e decryptSecret preservam texto com AES-256-GCM', () => {
@@ -403,4 +408,23 @@ test('checkStoreMessageAllowance controla teste grátis de 10 dias / 500 mensage
     }),
     { allowed: false, reason: 'plan_expired', remaining: 0 },
   );
+});
+
+test('isSafePublicHttpUrl permite HTTPS público e bloqueia URLs internas/privadas (SSRF)', () => {
+  assert.equal(isSafePublicHttpUrl('https://cdn.example.com/foto.jpg'), true);
+  assert.equal(isSafePublicHttpUrl('http://images.loja.com.br/a.png'), true);
+  assert.equal(isSafePublicHttpUrl('http://127.0.0.1:3251/health'), false);
+  assert.equal(isSafePublicHttpUrl('http://169.254.169.254/latest/meta-data'), false);
+  assert.equal(isSafePublicHttpUrl('http://192.168.1.1/admin'), false);
+  assert.equal(isSafePublicHttpUrl('http://10.0.0.1/internal'), false);
+  assert.equal(isSafePublicHttpUrl('http://postgres:5432'), false);
+  assert.equal(isSafePublicHttpUrl('file:///etc/passwd'), false);
+});
+
+test('resolveOrkesioToken isola lojas normais do token master do servidor', () => {
+  assert.equal(resolveOrkesioToken('meu_token_proprio', false), 'meu_token_proprio');
+  assert.equal(resolveOrkesioToken(null, false), '');
+  assert.equal(resolveOrkesioToken('', false), '');
+  // Quando allowServerDefault = true (conta master), pode usar o token configurado no env (ou vazio em teste)
+  assert.equal(resolveOrkesioToken('proprio_master', true), 'proprio_master');
 });

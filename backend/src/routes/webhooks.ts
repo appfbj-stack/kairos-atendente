@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config.js';
 import { withTransaction } from '../db/pool.js';
@@ -14,14 +15,22 @@ function readProvidedSecret(req: { headers: Record<string, unknown>; query: unkn
   return '';
 }
 
+function timingSafeSecretMatch(provided: string, expected: string): boolean {
+  const a = provided.trim();
+  const b = expected.trim();
+  if (!a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 export async function webhookRoutes(app: FastifyInstance): Promise<void> {
-  /** Webhook unificado WhatsApp (WAHA ou Evolution API) */
+  /** Webhook unificado WhatsApp (Orkesio/UAZAPI, WAHA ou Evolution API) — fail-closed */
   app.post('/api/webhooks/whatsapp', async (req, reply) => {
-    if (config.webhookSecret) {
-      const provided = readProvidedSecret(req);
-      if (provided !== config.webhookSecret) {
-        return reply.code(401).send({ error: 'unauthorized' });
-      }
+    const provided = readProvidedSecret(req);
+    if (!timingSafeSecretMatch(provided, config.webhookSecret)) {
+      return reply.code(401).send({ error: 'unauthorized' });
     }
 
     const q = req.query as Record<string, unknown> | undefined;
@@ -39,11 +48,9 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
    * só atualiza se status != 'pago' e nunca processa o mesmo external_id duas vezes.
    */
   app.post('/api/webhooks/pix', async (req, reply) => {
-    if (config.pixWebhookSecret) {
-      const provided = readProvidedSecret(req);
-      if (provided !== config.pixWebhookSecret) {
-        return reply.code(401).send({ error: 'unauthorized' });
-      }
+    const provided = readProvidedSecret(req);
+    if (!timingSafeSecretMatch(provided, config.pixWebhookSecret)) {
+      return reply.code(401).send({ error: 'unauthorized' });
     }
 
     const q = req.query as Record<string, unknown> | undefined;
@@ -82,7 +89,7 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
            )
          RETURNING o.id, o.customer_phone, o.customer_name, o.total, o.items,
                    o.delivery_type, o.delivery_address,
-                   s.name AS store_name, s.owner_phone, s.evolution_instance, s.whatsapp_provider, s.whatsapp_token_enc`,
+                   s.name AS store_name, s.owner_phone, s.evolution_instance, s.whatsapp_provider, s.whatsapp_token_enc, s.is_unlimited`,
         [normalized.pixPaymentId, normalized.orderId],
       );
 
@@ -132,8 +139,22 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
 
       const instanceToken = decryptSecret(ord.whatsapp_token_enc as string | null);
       void Promise.all([
-        sendText(wp, instance, String(ord.customer_phone), customerMsg, instanceToken),
-        sendText(wp, instance, String(ord.owner_phone), ownerMsg, instanceToken),
+        sendText(
+          wp,
+          instance,
+          String(ord.customer_phone),
+          customerMsg,
+          instanceToken,
+          Boolean(ord.is_unlimited),
+        ),
+        sendText(
+          wp,
+          instance,
+          String(ord.owner_phone),
+          ownerMsg,
+          instanceToken,
+          Boolean(ord.is_unlimited),
+        ),
       ]);
     }
 

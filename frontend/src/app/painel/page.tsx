@@ -1373,8 +1373,8 @@ export default function PainelPage() {
                   }
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 >
-                  <option value="orkesio">Orkesio / UAZAPI (Recomendado — Ultra Estável)</option>
-                  <option value="evolution">Evolution API (Multi-lojas VPS)</option>
+                  <option value="evolution">Evolution API (QR Code Grátis Incluso — Padrão)</option>
+                  <option value="orkesio">Orkesio / UAZAPI (Requer Token Próprio)</option>
                   <option value="waha">WAHA</option>
                 </select>
               </div>

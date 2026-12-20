@@ -302,7 +302,14 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
             `Loja: *${store.name}*\n` +
             `Você utilizou *${store.messages_used_cycle ?? 0}/${store.monthly_message_limit ?? 0}* mensagens do seu plano atual e a IA foi pausada automaticamente para evitar gastos extras.\n\n` +
             `Para liberar na hora, renove ou faça upgrade no seu painel:\n${config.publicAppUrl}/painel`;
-      void sendText(wp, msg.instance, String(store.owner_phone), alertText, tok);
+      void sendText(
+        wp,
+        msg.instance,
+        String(store.owner_phone),
+        alertText,
+        tok,
+        Boolean(store.is_unlimited),
+      );
     }
     return;
   }
@@ -351,6 +358,7 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
       'audio',
       msg.audioUrl,
       instanceToken,
+      Boolean(store.is_unlimited),
     );
     console.info('[aiAgent] media audio', {
       provider,
@@ -400,6 +408,7 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
       'image',
       msg.imageUrl,
       instanceToken,
+      Boolean(store.is_unlimited),
     );
     console.info('[aiAgent] media image', {
       provider,
@@ -564,6 +573,7 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
             String(store.owner_phone),
             `⚠️ *Atendimento Humano Solicitado*\nLoja: ${store.name}\nCliente: ${msg.pushName ?? msg.fromPhone} (${msg.fromPhone})\nMotivo: ${reason}\nA IA foi pausada nessa conversa.`,
             instanceToken,
+            Boolean(store.is_unlimited),
           );
           toolOutput = { paused: true, reason };
         } else {
@@ -595,7 +605,14 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
     [JSON.stringify(updatedHistory), conv.id],
   );
 
-  const sentOk = await sendText(provider, msg.instance, msg.fromPhone, finalReply, instanceToken);
+  const sentOk = await sendText(
+    provider,
+    msg.instance,
+    msg.fromPhone,
+    finalReply,
+    instanceToken,
+    Boolean(store.is_unlimited),
+  );
   if (sentOk) {
     await pool.query(
       `UPDATE stores SET messages_used_cycle = messages_used_cycle + 1, updated_at = NOW() WHERE id = $1`,
