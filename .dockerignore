@@ -1,0 +1,31 @@
+# Contexto de build da raiz — não deve carregar nada sensível ou pesado.
+node_modules
+**/node_modules
+.next
+**/.next
+dist
+**/dist
+out
+**/out
+coverage
+**/coverage
+*.tsbuildinfo
+
+# Segredos: nunca entram na imagem
+.env
+.env.*
+**/.env
+**/.env.*
+*.pem
+*.key
+
+# Ruído
+.git
+.github
+**/.git
+**/.github
+uploads
+**/uploads
+*.log
+.DS_Store
+Thumbs.db

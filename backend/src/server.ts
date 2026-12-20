@@ -94,6 +94,16 @@ async function start() {
     if (!config.encryptionKeyHex || config.encryptionKeyHex.startsWith('0123456789abcdef')) {
       throw new Error('ENCRYPTION_KEY insegura ou ausente em produção.');
     }
+    if (config.pixProvider === 'mock') {
+      console.warn(
+        '[kairos-vendedor-api] PIX_PROVIDER=mock em produção: nenhum Pix real será gerado (fail-closed).',
+      );
+    }
+    if (config.webhookAllowLegacyGlobalSecret) {
+      console.warn(
+        '[kairos-vendedor-api] WEBHOOK_ALLOW_LEGACY_GLOBAL_SECRET ativo: o segredo global ainda valida para qualquer loja. Desligue após migrar as sessões WAHA.',
+      );
+    }
   }
   const app = await buildServer();
   const cron = startReservationExpiryCron(60_000);

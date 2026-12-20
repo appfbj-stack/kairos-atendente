@@ -61,6 +61,22 @@ export function decryptSecret(encoded: string | null | undefined): string | null
   return decrypted.toString('utf8');
 }
 
+/** Gera um segredo de webhook por loja (48 caracteres hexadecimais). */
+export function generateWebhookSecret(): string {
+  return crypto.randomBytes(24).toString('hex');
+}
+
+/** Comparação de segredos em tempo constante (evita vazamento por timing). */
+export function timingSafeSecretMatch(provided: string, expected: string): boolean {
+  const a = provided.trim();
+  const b = expected.trim();
+  if (!a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 export function verifyHmacSha256(rawBody: string, secret: string, providedSig: string): boolean {
   if (!secret || !providedSig) return false;
   const expected = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');

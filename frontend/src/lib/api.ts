@@ -30,8 +30,8 @@ export interface Store {
   delivery_fee: DeliveryFeeConfig;
   pix_provider: 'mock' | 'mercadopago' | 'asaas';
   pix_key_configured?: boolean;
-  whatsapp_provider: 'orkesio' | 'evolution' | 'waha';
-  whatsapp_token_configured?: boolean;
+  whatsapp_provider: 'waha';
+  webhook_secret_configured?: boolean;
   evolution_instance: string | null;
   ai_enabled: boolean;
   owner_phone: string;
@@ -302,7 +302,15 @@ async function apiRequest<T>(
 
   const data = (await res.json().catch(() => ({}))) as Record<string, any>;
   if (!res.ok) {
-    throw new Error(data.message || data.error || `Erro HTTP ${res.status}`);
+    const error = new Error(data.message || data.error || `Erro HTTP ${res.status}`) as Error & {
+      code?: string;
+      status?: number;
+      details?: Record<string, any>;
+    };
+    error.code = typeof data.error === 'string' ? data.error : undefined;
+    error.status = res.status;
+    error.details = data;
+    throw error;
   }
   return data as T;
 }
@@ -321,8 +329,13 @@ export const api = {
       niche: string;
       ownerPhone: string;
     }) => apiRequest<{ token: string; user: any; store: Store }>('POST', '/api/auth/register', payload, false),
-    login: (email: string, password: string) =>
-      apiRequest<{ token: string; user: any; store: Store }>('POST', '/api/auth/login', { email, password }, false),
+    login: (email: string, password: string, storeSlug?: string) =>
+      apiRequest<{ token: string; user: any; store: Store }>(
+        'POST',
+        '/api/auth/login',
+        { email, password, ...(storeSlug ? { storeSlug } : {}) },
+        false,
+      ),
     me: () => apiRequest<{ user: any }>('GET', '/api/auth/me'),
   },
 
@@ -332,7 +345,7 @@ export const api = {
       apiRequest<{ store: Store }>('PUT', '/api/store', payload),
     generateQr: () =>
       apiRequest<{
-        provider: 'orkesio' | 'evolution' | 'waha';
+        provider: 'waha';
         instance: string;
         connected: boolean;
         status: string;
@@ -342,12 +355,31 @@ export const api = {
       }>('POST', '/api/store/whatsapp/qr'),
     whatsappStatus: () =>
       apiRequest<{
-        provider: 'orkesio' | 'evolution' | 'waha';
+        provider: 'waha';
         instance: string;
         connected: boolean;
         status: string;
         phone: string | null;
       }>('GET', '/api/store/whatsapp/status'),
+    webhook: () =>
+      apiRequest<{
+        provider: 'waha';
+        instance: string;
+        webhookUrl: string;
+        secret: string | null;
+        header: string;
+        configured: boolean;
+      }>('GET', '/api/store/whatsapp/webhook'),
+    rotateWebhookSecret: () =>
+      apiRequest<{
+        ok: boolean;
+        provider: 'waha';
+        instance: string;
+        webhookUrl: string;
+        secret: string;
+        header: string;
+        appliedToGateway: boolean;
+      }>('POST', '/api/store/whatsapp/webhook/rotate'),
     usage: () => apiRequest<StoreUsageResponse>('GET', '/api/store/usage'),
     sendFeedback: (payload: { rating: number; comment?: string | null; context?: string }) =>
       apiRequest<{ ok: boolean }>('POST', '/api/store/feedback', payload),

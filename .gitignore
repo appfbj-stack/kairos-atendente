@@ -1,10 +1,42 @@
+# Dependências
 node_modules/
+.pnpm-store/
+
+# Build
 dist/
+build/
 .next/
 out/
+*.tsbuildinfo
+
+# Ambiente (NUNCA versionar segredos)
 .env
 .env.local
 .env.*.local
+.env.production
+.env.development
+*.pem
+*.key
+
+# Uploads e mídia
+uploads/
+public/uploads/
+
+# Logs e temporários
 *.log
+npm-debug.log*
+yarn-error.log*
+tmp/
+tmp_pack_*
+tmp_idx_*
+tmp_rev_*
+
+# Testes e cobertura
+coverage/
+.nyc_output/
+
+# Sistema
 .DS_Store
 Thumbs.db
+.idea/
+.vscode/

@@ -60,6 +60,8 @@ export interface ParsedCaktoEvent {
   productId: string | null;
   offerId: string | null;
   amountCents: number | null;
+  /** Valor cru do payload (sem conversão) — usado como plano B no casamento de planos. */
+  amountRaw: number | null;
   paymentMethod: CaktoPaymentMethod | null;
   currentPeriodEnd: Date | null;
 }
@@ -250,15 +252,25 @@ function mapAction(eventType: string, status: string): CaktoNormalizedAction {
   return 'ignore';
 }
 
+/**
+ * Normaliza o valor da Cakto para centavos.
+ *
+ * A Cakto envia os valores em REAIS (`data.amount: 5.0` = R$ 5,00 —
+ * ver docs.cakto.com.br/conceitos/webhooks). A heurística antiga tratava
+ * valores >= 1000 como centavos, o que quebrava planos acima de R$ 1.000.
+ */
 function parseAmountCents(raw: unknown): number | null {
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
-    return raw < 1000 ? Math.round(raw * 100) : Math.round(raw);
-  }
+  const value = toNumber(raw);
+  if (value === null || value <= 0) return null;
+  return Math.round(value * 100);
+}
+
+/** Valor numérico cru do payload (sem converter reais -> centavos). */
+function toNumber(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
   if (typeof raw === 'string' && raw.trim()) {
     const cleaned = Number(raw.replace(',', '.'));
-    if (Number.isFinite(cleaned) && cleaned > 0) {
-      return cleaned < 1000 ? Math.round(cleaned * 100) : Math.round(cleaned);
-    }
+    if (Number.isFinite(cleaned)) return cleaned;
   }
   return null;
 }
@@ -301,6 +313,7 @@ export function parseCaktoEvent(rawBody: string, body: unknown): ParsedCaktoEven
   const productIdRaw = String(product.id ?? data.product_id ?? '').trim();
   const offerIdRaw = String(offer.id ?? data.offer_id ?? '').trim();
   const amountCents = parseAmountCents(data.amount ?? offer.price ?? product.price);
+  const amountRaw = toNumber(data.amount ?? offer.price ?? product.price);
 
   const periodEndRaw = subscription.current_period_end ?? data.next_billing_at ?? data.expires_at;
   const parsedEnd = periodEndRaw ? new Date(String(periodEndRaw)) : null;
@@ -316,6 +329,7 @@ export function parseCaktoEvent(rawBody: string, body: unknown): ParsedCaktoEven
     productId: productIdRaw || null,
     offerId: offerIdRaw || null,
     amountCents,
+    amountRaw,
     paymentMethod: normalizePaymentMethod(data.paymentMethod ?? data.payment_method),
     currentPeriodEnd: parsedEnd && Number.isFinite(parsedEnd.getTime()) ? parsedEnd : null,
   };
@@ -323,7 +337,7 @@ export function parseCaktoEvent(rawBody: string, body: unknown): ParsedCaktoEven
 
 export function resolvePlanFromCaktoEvent(
   catalog: AtendentePlanCatalogItem[],
-  event: Pick<ParsedCaktoEvent, 'productId' | 'offerId' | 'amountCents'>,
+  event: Pick<ParsedCaktoEvent, 'productId' | 'offerId' | 'amountCents' | 'amountRaw'>,
 ): AtendentePlanCatalogItem | null {
   if (event.offerId) {
     const byOffer = catalog.find((p) => p.caktoOfferId && p.caktoOfferId === event.offerId);
@@ -336,6 +350,11 @@ export function resolvePlanFromCaktoEvent(
   if (event.amountCents) {
     const byPrice = catalog.find((p) => Math.abs(p.priceCents - event.amountCents!) <= 5);
     if (byPrice) return byPrice;
+  }
+  // Plano B: se a Cakto passar a enviar centavos, o valor cru casa direto.
+  if (event.amountRaw) {
+    const byRawPrice = catalog.find((p) => Math.abs(p.priceCents - event.amountRaw!) <= 5);
+    if (byRawPrice) return byRawPrice;
   }
   return null;
 }

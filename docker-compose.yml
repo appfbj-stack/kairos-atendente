@@ -1,15 +1,13 @@
 # ==============================================================================
-# Kairós Vendedor Digital & Mini-Loja no WhatsApp — Stack Isolada (VPS)
+# Kairós Atendente — Stack Isolada (VPS)
 # ==============================================================================
 # - Rede 100% isolada (kairos-vendedor-net): não mistura com CRM, Assistente,
 #   Igreja nem Kairós Serviços.
 # - Portas apenas em 127.0.0.1 (expostas via Caddy já existente no host):
 #     Backend API : 127.0.0.1:3251
 #     Frontend    : 127.0.0.1:3252
-# - WhatsApp Gateway:
-#     Por padrão conecta no WAHA já rodando na VPS (economiza RAM).
-#     Se quiser subir Evolution API dedicada, rode:
-#       docker compose --profile evolution up -d
+# - WhatsApp: gateway único WAHA, container NOWEB dedicado deste stack
+#   (multi-sessão, sem interferir no WAHA da igreja).
 # ==============================================================================
 
 services:
@@ -51,10 +49,12 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      waha:
+        condition: service_started
     environment:
       NODE_ENV: production
       PORT: 3251
-      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-vendedor}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-kairos_vendedor}}
+      DATABASE_URL: ${DATABASE_URL:?Defina DATABASE_URL no .env (senha precisa estar URL-encoded)}
       JWT_SECRET: ${JWT_SECRET:?Defina JWT_SECRET no .env}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Defina ENCRYPTION_KEY (32 bytes hex) no .env}
       PUBLIC_APP_URL: ${PUBLIC_APP_URL:-https://atendente.kairostecnologia.cloud}
@@ -63,15 +63,13 @@ services:
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?Defina OPENROUTER_API_KEY no .env}
       OPENROUTER_MODEL: ${OPENROUTER_MODEL:-google/gemini-2.5-flash-lite}
       OPENROUTER_FALLBACK_MODEL: ${OPENROUTER_FALLBACK_MODEL:-google/gemini-2.0-flash-001}
-      # WhatsApp Gateway (orkesio | evolution | waha)
-      WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-orkesio}
-      ORKESIO_API_URL: ${ORKESIO_API_URL:-https://httpskairoscom.uazapi.com}
-      ORKESIO_INSTANCE_TOKEN: ${ORKESIO_INSTANCE_TOKEN:-}
-      WAHA_API_URL: ${WAHA_API_URL:-http://host.docker.internal:8083}
+      # WhatsApp Gateway (único provider: WAHA)
+      WAHA_API_URL: ${WAHA_API_URL:-http://waha:3000}
       WAHA_API_KEY: ${WAHA_API_KEY:-}
-      EVOLUTION_API_URL: ${EVOLUTION_API_URL:-http://evolution:8080}
-      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:-}
-      WEBHOOK_SECRET: ${WEBHOOK_SECRET:?Defina WEBHOOK_SECRET no .env}
+      # Segredo global LEGADO do webhook (aceito apenas durante a migração).
+      # Cada loja usa o próprio segredo, enviado no header x-webhook-secret.
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
+      WEBHOOK_ALLOW_LEGACY_GLOBAL_SECRET: ${WEBHOOK_ALLOW_LEGACY_GLOBAL_SECRET:-true}
       # Pix padrão (mercadopago | asaas | mock)
       PIX_PROVIDER: ${PIX_PROVIDER:-mock}
       PIX_WEBHOOK_SECRET: ${PIX_WEBHOOK_SECRET:-}
@@ -79,6 +77,7 @@ services:
       SALES_WHATSAPP_PHONE: ${SALES_WHATSAPP_PHONE:-5515991522240}
       TRIAL_MESSAGE_LIMIT: ${TRIAL_MESSAGE_LIMIT:-500}
       TRIAL_DAYS: ${TRIAL_DAYS:-10}
+      RESERVATION_MINUTES: ${RESERVATION_MINUTES:-15}
       CAKTO_WEBHOOK_SECRET: ${CAKTO_WEBHOOK_SECRET:-}
       CAKTO_PLAN_BASICO_CHECKOUT_URL: ${CAKTO_PLAN_BASICO_CHECKOUT_URL:-}
       CAKTO_PLAN_BASICO_PRODUCT_ID: ${CAKTO_PLAN_BASICO_PRODUCT_ID:-}
@@ -99,6 +98,36 @@ services:
       timeout: 5s
       retries: 5
     mem_limit: 384m
+    cpus: 1.0
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - kairos-vendedor-net
+
+  # WAHA (WhatsApp HTTP API) - NOWEB, multi-sessao, isolada no stack
+  # A chave do container precisa ser o HASH (sha512:<hash>); o backend usa a chave plana.
+  waha:
+    image: devlikeapro/waha:noweb-2026.11.1
+    container_name: kairos-vendedor-waha
+    restart: unless-stopped
+    platform: linux/amd64
+    environment:
+      WAHA_API_KEY: ${WAHA_API_KEY_SHA512:?Defina WAHA_API_KEY_SHA512 (sha512:<hash>) no .env}
+      WHATSAPP_DEFAULT_ENGINE: NOWEB
+      WHATSAPP_RESTART_ALL_SESSIONS: "True"
+      WHATSAPP_HOOK_EVENTS: "message.any,session.status"
+      WAHA_DASHBOARD_ENABLED: "false"
+      WAHA_PRINT_QR: "false"
+    volumes:
+      - kairos_vendedor_waha_sessions:/app/.sessions
+      - kairos_vendedor_waha_media:/app/.media
+    mem_limit: 768m
     cpus: 1.0
     pids_limit: 128
     security_opt:
@@ -140,56 +169,11 @@ services:
     networks:
       - kairos-vendedor-net
 
-  # Evolution API dedicada e isolada (multi-lojas, QR Code por instância)
-  evolution:
-    image: evoapicloud/evolution-api:v2.2.3
-    container_name: kairos-vendedor-evolution
-    restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      SERVER_URL: ${EVOLUTION_PUBLIC_URL:-http://evolution:8080}
-      AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY:?Defina EVOLUTION_API_KEY no .env}
-      DATABASE_ENABLED: "true"
-      DATABASE_PROVIDER: postgresql
-      DATABASE_CONNECTION_URI: postgresql://${POSTGRES_USER:-vendedor}:${POSTGRES_PASSWORD}@postgres:5432/evolution_db?schema=public
-      DATABASE_CONNECTION_CLIENT_NAME: evolution_exchange
-      DATABASE_SAVE_DATA_INSTANCE: "true"
-      DATABASE_SAVE_DATA_NEW_MESSAGE: "false"
-      DATABASE_SAVE_MESSAGE_UPDATE: "false"
-      DATABASE_SAVE_DATA_CONTACTS: "false"
-      DATABASE_SAVE_DATA_CHATS: "false"
-      DATABASE_SAVE_DATA_LABELS: "false"
-      DATABASE_SAVE_DATA_HISTORIC: "false"
-      CACHE_REDIS_ENABLED: "false"
-      CACHE_LOCAL_ENABLED: "true"
-      DEL_INSTANCE: "false"
-      QRCODE_LIMIT: "30"
-      CONFIG_SESSION_PHONE_CLIENT: "Kairos Atendente"
-      CONFIG_SESSION_PHONE_NAME: "Chrome"
-      WEBHOOK_GLOBAL_ENABLED: "false"
-    ports:
-      - "127.0.0.1:3253:8080"
-    volumes:
-      - kairos_vendedor_evolution_instances:/evolution/instances
-    mem_limit: 512m
-    cpus: 1.0
-    pids_limit: 256
-    security_opt:
-      - no-new-privileges:true
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-    networks:
-      - kairos-vendedor-net
-
 volumes:
   kairos_vendedor_pgdata:
   kairos_vendedor_uploads:
-  kairos_vendedor_evolution_instances:
+  kairos_vendedor_waha_sessions:
+  kairos_vendedor_waha_media:
 
 networks:
   kairos-vendedor-net:

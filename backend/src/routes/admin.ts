@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { config } from '../config.js';
-import { pool } from '../db/pool.js';
+import { pool, withTransaction } from '../db/pool.js';
 import { requireSuperAdmin } from '../middleware/auth.js';
 
 const toggleStoreAiSchema = z.object({
@@ -30,21 +30,30 @@ const PLAN_DEFAULT_LIMITS: Record<string, number | null> = {
 export async function adminRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/admin/overview', { preHandler: requireSuperAdmin }, async (_req, reply) => {
     const [storesRes, usersRes, prodsRes, ordersRes, convsRes] = await Promise.all([
-      pool.query(`SELECT COUNT(*)::int AS total FROM stores`),
-      pool.query(`SELECT COUNT(*)::int AS total FROM store_users`),
-      pool.query(`SELECT COUNT(*)::int AS total FROM products WHERE active = true`),
+      pool.query(`SELECT COUNT(*)::int AS total FROM stores WHERE deleted_at IS NULL`),
+      pool.query(
+        `SELECT COUNT(*)::int AS total FROM store_users u JOIN stores s ON s.id = u.store_id WHERE s.deleted_at IS NULL`,
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS total FROM products p JOIN stores s ON s.id = p.store_id
+         WHERE p.active = true AND s.deleted_at IS NULL`,
+      ),
       pool.query(`
         SELECT
           COUNT(*)::int AS total,
-          COUNT(*) FILTER (WHERE status = 'pago' OR status = 'entregue')::int AS paid,
-          COALESCE(SUM(total) FILTER (WHERE status = 'pago' OR status = 'entregue'), 0)::numeric(12,2) AS revenue
-        FROM orders
+          COUNT(*) FILTER (WHERE o.status = 'pago' OR o.status = 'entregue')::int AS paid,
+          COALESCE(SUM(o.total) FILTER (WHERE o.status = 'pago' OR o.status = 'entregue'), 0)::numeric(12,2) AS revenue
+        FROM orders o
+        JOIN stores s ON s.id = o.store_id
+        WHERE s.deleted_at IS NULL
       `),
       pool.query(`
         SELECT
           COUNT(*)::int AS total,
-          COUNT(*) FILTER (WHERE ai_paused = true)::int AS paused
-        FROM conversations
+          COUNT(*) FILTER (WHERE c.ai_paused = true)::int AS paused
+        FROM conversations c
+        JOIN stores s ON s.id = c.store_id
+        WHERE s.deleted_at IS NULL
       `),
     ]);
 
@@ -85,6 +94,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         (SELECT COUNT(*)::int FROM products p WHERE p.store_id = s.id) AS products_count,
         (SELECT COUNT(*)::int FROM orders o WHERE o.store_id = s.id) AS orders_count
       FROM stores s
+      WHERE s.deleted_at IS NULL
       ORDER BY s.created_at DESC
     `);
 
@@ -174,11 +184,39 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         message: 'Não é permitido excluir a loja vinculada ao Super Admin.',
       });
     }
-    const res = await pool.query(`DELETE FROM stores WHERE id = $1 RETURNING id`, [id]);
-    if (!res.rows.length) {
+
+    // Soft-delete: mantém pedidos, produtos e conversas (e permite rollback).
+    // O hard-delete com CASCADE destruía o histórico financeiro da loja.
+    const result = await withTransaction(async (client) => {
+      const res = await client.query(
+        `UPDATE stores
+         SET deleted_at = NOW(),
+             ai_enabled = FALSE,
+             plan_status = 'canceled',
+             updated_at = NOW()
+         WHERE id = $1
+           AND deleted_at IS NULL
+         RETURNING id, slug, name, deleted_at`,
+        [id],
+      );
+      if (!res.rows.length) return null;
+      await client.query(
+        `UPDATE store_users SET active = FALSE WHERE store_id = $1`,
+        [id],
+      );
+      return res.rows[0];
+    });
+
+    if (!result) {
       return reply.code(404).send({ error: 'not_found', message: 'Loja não encontrada.' });
     }
-    return reply.send({ ok: true, id });
+    return reply.send({
+      ok: true,
+      id,
+      deleted: true,
+      deleted_at: result.deleted_at,
+      message: 'Loja desativada (soft-delete). Os dados foram preservados.',
+    });
   });
 
   app.get('/api/admin/users', { preHandler: requireSuperAdmin }, async (_req, reply) => {

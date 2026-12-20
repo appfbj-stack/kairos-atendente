@@ -163,8 +163,7 @@ export default function PainelPage() {
     instagramUrl: '',
     ownerPhone: '',
     aiEnabled: true,
-    whatsappProvider: 'orkesio' as 'orkesio' | 'evolution' | 'waha',
-    whatsappToken: '',
+    whatsappProvider: 'waha' as 'waha',
     pixProvider: 'mock' as 'mock' | 'mercadopago' | 'asaas',
     pixApiKey: '',
     feeType: 'fixed' as 'fixed' | 'neighborhood',
@@ -186,6 +185,15 @@ export default function PainelPage() {
   } | null>(null);
   const [qrData, setQrData] = useState<{ qrBase64: string | null; qrText: string | null } | null>(null);
   const [loadingQr, setLoadingQr] = useState(false);
+
+  // Webhook da loja (segredo por loja, enviado no header x-webhook-secret)
+  const [webhookInfo, setWebhookInfo] = useState<{
+    webhookUrl: string;
+    secret: string | null;
+    header: string;
+    configured: boolean;
+  } | null>(null);
+  const [rotatingWebhook, setRotatingWebhook] = useState(false);
 
   // Product editor state
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -230,8 +238,7 @@ export default function PainelPage() {
       instagramUrl: s.instagram_url || '',
       ownerPhone: s.owner_phone || '',
       aiEnabled: Boolean(s.ai_enabled),
-      whatsappProvider: s.whatsapp_provider || 'orkesio',
-      whatsappToken: '',
+      whatsappProvider: 'waha',
       pixProvider: s.pix_provider || 'mock',
       pixApiKey: '',
       feeType: df.type === 'neighborhood' ? 'neighborhood' : 'fixed',
@@ -388,9 +395,6 @@ export default function PainelPage() {
         pixProvider: storeForm.pixProvider,
         deliveryFee,
       };
-      if (storeForm.whatsappToken.trim()) {
-        payload.whatsappToken = storeForm.whatsappToken.trim();
-      }
       if (storeForm.pixApiKey.trim()) {
         payload.pixApiKey = storeForm.pixApiKey.trim();
       }
@@ -430,6 +434,43 @@ export default function PainelPage() {
       setError(err instanceof Error ? err.message : 'Falha ao conectar no gateway WhatsApp.');
     } finally {
       setLoadingQr(false);
+    }
+  };
+
+  const loadWebhookInfo = useCallback(async () => {
+    try {
+      const res = await api.store.webhook();
+      setWebhookInfo({
+        webhookUrl: res.webhookUrl,
+        secret: res.secret,
+        header: res.header,
+        configured: res.configured,
+      });
+    } catch {
+      // Sem segredo configurado ainda — a tela segue funcionando.
+    }
+  }, []);
+
+  const handleRotateWebhook = async () => {
+    setRotatingWebhook(true);
+    setError(null);
+    try {
+      const res = await api.store.rotateWebhookSecret();
+      setWebhookInfo({
+        webhookUrl: res.webhookUrl,
+        secret: res.secret,
+        header: res.header,
+        configured: true,
+      });
+      notify(
+        res.appliedToGateway
+          ? 'Segredo do webhook gerado e aplicado no gateway.'
+          : 'Segredo do webhook gerado. O gateway ainda precisa ser atualizado.',
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Falha ao gerar novo segredo de webhook.');
+    } finally {
+      setRotatingWebhook(false);
     }
   };
 
@@ -1061,7 +1102,10 @@ export default function PainelPage() {
             <button
               key={id}
               type="button"
-              onClick={() => setTab(id)}
+              onClick={() => {
+                setTab(id);
+                if (id === 'whatsapp') void loadWebhookInfo();
+              }}
               className={`flex items-center gap-1.5 px-3.5 py-2.5 text-xs sm:text-sm font-bold border-b-2 whitespace-nowrap transition ${
                 tab === id
                   ? 'border-teal-600 text-teal-700 dark:text-teal-400'
@@ -1363,35 +1407,16 @@ export default function PainelPage() {
             <div className="pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
                 <label className="block text-xs font-bold mb-1">Gateway WhatsApp</label>
-                <select
-                  value={storeForm.whatsappProvider}
-                  onChange={(e) =>
-                    setStoreForm((f) => ({
-                      ...f,
-                      whatsappProvider: e.target.value as 'orkesio' | 'evolution' | 'waha',
-                    }))
-                  }
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-                >
-                  <option value="evolution">Evolution API (QR Code Grátis Incluso — Padrão)</option>
-                  <option value="orkesio">Orkesio / UAZAPI (Requer Token Próprio)</option>
-                  <option value="waha">WAHA</option>
-                </select>
+                <input
+                  type="text"
+                  value="WAHA (único gateway suportado)"
+                  readOnly
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 text-sm text-slate-500"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  A conexão é feita na aba “Conectar WhatsApp”. O segredo do webhook é exclusivo da sua loja.
+                </p>
               </div>
-              {storeForm.whatsappProvider === 'orkesio' && (
-                <div className="sm:col-span-3">
-                  <label className="block text-xs font-bold mb-1">
-                    Token Orkesio / UAZAPI {store?.whatsapp_token_configured ? '✅ (Próprio configurado)' : '(Opcional)'}
-                  </label>
-                  <input
-                    type="password"
-                    value={storeForm.whatsappToken}
-                    onChange={(e) => setStoreForm((f) => ({ ...f, whatsappToken: e.target.value }))}
-                    placeholder="Usando token padrão do servidor (ou cole um token próprio)"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-                  />
-                </div>
-              )}
               <div>
                 <label className="block text-xs font-bold mb-1">Provedor Pix Dinâmico</label>
                 <select
@@ -1404,14 +1429,14 @@ export default function PainelPage() {
                   }
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 >
-                  <option value="mock">Mock (Testes)</option>
+                  <option value="mock">Mock (somente testes — indisponível em produção)</option>
                   <option value="mercadopago">Mercado Pago</option>
                   <option value="asaas">Asaas</option>
                 </select>
               </div>
               <div>
                 <label className="block text-xs font-bold mb-1">
-                  Chave API Pix {store?.pix_key_configured ? '✅ (Configurada)' : '(Opcional)'}
+                  Chave API Pix {store?.pix_key_configured ? '✅ (Configurada)' : '(Obrigatória para Pix real)'}
                 </label>
                 <input
                   type="password"
@@ -1491,6 +1516,38 @@ export default function PainelPage() {
                 <RefreshCw className="w-4 h-4" />
                 <span>Atualizar status</span>
               </button>
+            </div>
+
+            <div className="bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3 text-left">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-bold uppercase text-slate-500">Webhook da loja</p>
+                  <p className="text-[11px] text-slate-500">
+                    Segredo exclusivo desta loja, enviado no header <code>{webhookInfo?.header ?? 'x-webhook-secret'}</code> — nunca na URL.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleRotateWebhook()}
+                  disabled={rotatingWebhook}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60"
+                >
+                  <RefreshCw className={rotatingWebhook ? 'w-4 h-4 animate-spin' : 'w-4 h-4'} />
+                  <span>Gerar novo segredo</span>
+                </button>
+              </div>
+              <div className="space-y-1">
+                <p className="text-[11px] font-bold text-slate-500 uppercase">URL do webhook</p>
+                <code className="block text-xs font-mono break-all rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2 py-1.5">
+                  {webhookInfo?.webhookUrl ?? '—'}
+                </code>
+              </div>
+              <div className="space-y-1">
+                <p className="text-[11px] font-bold text-slate-500 uppercase">Segredo da loja</p>
+                <code className="block text-xs font-mono break-all rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2 py-1.5">
+                  {webhookInfo?.secret ?? 'Ainda não gerado — clique em “Gerar novo segredo”.'}
+                </code>
+              </div>
             </div>
           </div>
           {renderUsagePanel()}

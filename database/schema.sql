@@ -35,9 +35,10 @@ CREATE TABLE IF NOT EXISTS stores (
   delivery_fee        JSONB NOT NULL DEFAULT '{"type":"fixed","amount":10.00}'::jsonb,
   pix_provider        VARCHAR(30) NOT NULL DEFAULT 'mock', -- mercadopago | asaas | mock
   pix_api_key_enc     TEXT,                                -- criptografado AES-256-GCM
-  whatsapp_provider   VARCHAR(20) NOT NULL DEFAULT 'evolution', -- evolution | orkesio | waha
-  whatsapp_token_enc  TEXT,                                     -- token Orkesio/UAZAPI por loja (AES-256-GCM)
-  evolution_instance  VARCHAR(120) UNIQUE,                 -- nome da sessão/instância
+  whatsapp_provider   VARCHAR(20) NOT NULL DEFAULT 'waha',  -- único provider: waha
+  webhook_secret_enc  TEXT,                                     -- segredo do webhook, por loja (AES-256-GCM)
+  evolution_instance  VARCHAR(120) UNIQUE,                 -- nome da sessão WAHA
+  deleted_at          TIMESTAMPTZ,                        -- soft-delete: loja removida (dados preservados)
   ai_enabled            BOOLEAN NOT NULL DEFAULT TRUE,
   plan_slug             VARCHAR(30) NOT NULL DEFAULT 'trial', -- trial | basico | pro | escala | ilimitado
   monthly_message_limit INTEGER DEFAULT 500,                  -- NULL quando is_unlimited = TRUE
@@ -51,8 +52,12 @@ CREATE TABLE IF NOT EXISTS stores (
   updated_at            TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-ALTER TABLE stores ADD COLUMN IF NOT EXISTS whatsapp_token_enc TEXT;
-ALTER TABLE stores ALTER COLUMN whatsapp_provider SET DEFAULT 'evolution';
+ALTER TABLE stores ADD COLUMN IF NOT EXISTS webhook_secret_enc TEXT;
+ALTER TABLE stores ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+-- Coluna do token uazapi/orkesio (provider removido): deixa de guardar credencial Morta.
+ALTER TABLE stores DROP COLUMN IF EXISTS whatsapp_token_enc;
+ALTER TABLE stores ALTER COLUMN whatsapp_provider SET DEFAULT 'waha';
+UPDATE stores SET whatsapp_provider = 'waha' WHERE whatsapp_provider IS DISTINCT FROM 'waha';
 ALTER TABLE stores ADD COLUMN IF NOT EXISTS plan_slug VARCHAR(30) NOT NULL DEFAULT 'trial';
 ALTER TABLE stores ADD COLUMN IF NOT EXISTS monthly_message_limit INTEGER DEFAULT 500;
 ALTER TABLE stores ALTER COLUMN monthly_message_limit SET DEFAULT 500;
@@ -75,6 +80,7 @@ CREATE INDEX IF NOT EXISTS idx_store_feedbacks_created ON store_feedbacks(create
 
 CREATE INDEX IF NOT EXISTS idx_stores_slug ON stores(slug);
 CREATE INDEX IF NOT EXISTS idx_stores_instance ON stores(evolution_instance);
+CREATE INDEX IF NOT EXISTS idx_stores_deleted ON stores(deleted_at);
 
 -- ==============================================================================
 -- 3. Usuários do Painel do Lojista (Autenticação + isolamento por store_id)
@@ -83,14 +89,19 @@ CREATE TABLE IF NOT EXISTS store_users (
   id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   store_id      UUID NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
   name          VARCHAR(140) NOT NULL,
-  email         VARCHAR(180) NOT NULL UNIQUE,
+  email         VARCHAR(180) NOT NULL,
   password_hash TEXT NOT NULL,
   role          VARCHAR(20) NOT NULL DEFAULT 'owner', -- owner | staff | superadmin
   active        BOOLEAN NOT NULL DEFAULT TRUE,
   created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- E-mail é único por loja (o mesmo lojista pode ter mais de uma loja).
+ALTER TABLE store_users DROP CONSTRAINT IF EXISTS store_users_email_key;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_store_users_store_email ON store_users(store_id, email);
+
 CREATE INDEX IF NOT EXISTS idx_store_users_store ON store_users(store_id);
+CREATE INDEX IF NOT EXISTS idx_store_users_email ON store_users(email);
 
 -- ==============================================================================
 -- 4. Produtos (com variações e estoque individual em JSONB)

@@ -8,8 +8,8 @@ import {
   resolvePlanFromCaktoEvent,
   verifyCaktoAuth,
 } from '../services/caktoService.js';
-import { sendText, type WhatsAppProvider } from '../services/whatsappGateway.js';
-import { decryptSecret, verifyJwt } from '../utils/crypto.js';
+import { sendText } from '../services/whatsappGateway.js';
+import { verifyJwt } from '../utils/crypto.js';
 
 export async function caktoRoutes(app: FastifyInstance): Promise<void> {
   /** Catálogo público dos 3 planos mensais com links Cakto (pré-preenchido se logado) */
@@ -123,9 +123,10 @@ export async function caktoRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const storeRes = await client.query(
-        `SELECT id, name, owner_phone, evolution_instance, whatsapp_provider, whatsapp_token_enc, is_unlimited
+        `SELECT id, name, owner_phone, evolution_instance, whatsapp_provider, is_unlimited
          FROM stores
          WHERE id = $1
+           AND deleted_at IS NULL
          LIMIT 1`,
         [storeId],
       );
@@ -223,16 +224,14 @@ export async function caktoRoutes(app: FastifyInstance): Promise<void> {
 
     if ('action' in result && result.action === 'activated' && result.store && result.plan) {
       const s = result.store;
-      const wp = (s.whatsapp_provider || config.whatsappProvider) as WhatsAppProvider;
       const instance = String(s.evolution_instance || 'default');
-      const token = decryptSecret(s.whatsapp_token_enc as string | null);
       const msg =
         `✅ *Pagamento Confirmado — Kairós Atendente!*\n\n` +
         `Loja: *${s.name}*\n` +
         `Plano ativado: *${result.plan.name}*\n` +
         `Franquia liberada: *${result.plan.messagesPerMonth.toLocaleString('pt-BR')} mensagens/mês*\n\n` +
         `Sua IA já está ativa e atendendo no WhatsApp!\nPainel: ${config.publicAppUrl}/painel`;
-      void sendText(wp, instance, String(s.owner_phone), msg, token, Boolean(s.is_unlimited));
+      void sendText(instance, String(s.owner_phone), msg);
     }
 
     return reply.send({

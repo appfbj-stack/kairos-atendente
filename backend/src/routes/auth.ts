@@ -3,7 +3,14 @@ import { z } from 'zod';
 import { config } from '../config.js';
 import { pool, withTransaction } from '../db/pool.js';
 import { requireAuth } from '../middleware/auth.js';
-import { hashPassword, sanitizePhone, signJwt, verifyPassword } from '../utils/crypto.js';
+import {
+  encryptSecret,
+  generateWebhookSecret,
+  hashPassword,
+  sanitizePhone,
+  signJwt,
+  verifyPassword,
+} from '../utils/crypto.js';
 
 const registerSchema = z.object({
   ownerName: z.string().min(2).max(140),
@@ -22,6 +29,8 @@ const registerSchema = z.object({
 const loginSchema = z.object({
   email: z.string().email(),
   password: z.string().min(1),
+  /** Necessário apenas quando o mesmo e-mail existe em mais de uma loja. */
+  storeSlug: z.string().max(80).optional(),
 });
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
@@ -37,15 +46,18 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     const email = data.email.toLowerCase().trim();
     const instanceName = `loja_${data.slug.replace(/-/g, '_')}`;
     const passwordHash = await hashPassword(data.password);
+    // Segredo de webhook exclusivo da loja (AES-256-GCM).
+    const webhookSecret = generateWebhookSecret();
 
     try {
       const result = await withTransaction(async (client) => {
         const storeRes = await client.query(
           `INSERT INTO stores (
              slug, name, niche, owner_phone, evolution_instance, whatsapp_provider,
+             webhook_secret_enc,
              plan_slug, monthly_message_limit, messages_used_cycle, is_unlimited, plan_status, plan_period_end
            )
-           VALUES ($1, $2, $3, $4, $5, 'evolution', 'trial', $6, 0, FALSE, 'active', NOW() + make_interval(days => $7))
+           VALUES ($1, $2, $3, $4, $5, 'waha', $6, 'trial', $7, 0, FALSE, 'active', NOW() + make_interval(days => $8))
            RETURNING id, slug, name, niche, primary_color, ai_enabled, owner_phone, evolution_instance,
                      whatsapp_provider, plan_slug, monthly_message_limit, plan_period_end`,
           [
@@ -54,6 +66,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
             data.niche,
             sanitizePhone(data.ownerPhone),
             instanceName,
+            encryptSecret(webhookSecret),
             config.trialMessageLimit,
             Math.max(1, config.trialDays),
           ],
@@ -95,17 +108,23 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(400).send({ error: 'validation_error', details: parsed.error.flatten() });
     }
     const email = parsed.data.email.toLowerCase().trim();
+    const storeSlug = parsed.data.storeSlug?.trim() || null;
+
     const res = await pool.query(
       `SELECT u.id, u.name, u.email, u.password_hash, u.role, u.active, u.store_id,
               s.slug, s.name AS store_name, s.niche, s.primary_color, s.ai_enabled
        FROM store_users u
        JOIN stores s ON s.id = u.store_id
        WHERE u.email = $1
-       LIMIT 1`,
-      [email],
+         AND u.active = TRUE
+         AND s.deleted_at IS NULL
+         AND ($2::text IS NULL OR s.slug = $2::text)
+       ORDER BY u.created_at ASC
+       LIMIT 5`,
+      [email, storeSlug],
     );
 
-    if (!res.rows.length || !res.rows[0].active) {
+    if (!res.rows.length) {
       return reply.code(401).send({ error: 'invalid_credentials', message: 'E-mail ou senha inválidos.' });
     }
 
@@ -113,6 +132,15 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     const ok = await verifyPassword(parsed.data.password, row.password_hash);
     if (!ok) {
       return reply.code(401).send({ error: 'invalid_credentials', message: 'E-mail ou senha inválidos.' });
+    }
+
+    // Mesmo e-mail em mais de uma loja: o cliente precisa dizer de qual loja entra.
+    if (res.rows.length > 1) {
+      return reply.code(409).send({
+        error: 'ambiguous_store',
+        message: 'Este e-mail está cadastrado em mais de uma loja. Escolha a loja para entrar.',
+        stores: res.rows.map((r: any) => ({ slug: r.slug, name: r.store_name })),
+      });
     }
 
     const token = signJwt({

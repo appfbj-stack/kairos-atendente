@@ -130,6 +130,9 @@ export default function HomePage() {
   // Login state
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  // Mesmo e-mail em mais de uma loja: o usuário precisa escolher qual loja abrir.
+  const [loginStores, setLoginStores] = useState<{ slug: string; name: string }[]>([]);
+  const [loginStoreSlug, setLoginStoreSlug] = useState('');
 
   // Register extra state
   const [ownerName, setOwnerName] = useState('');
@@ -170,8 +173,10 @@ export default function HomePage() {
     setLoading(true);
     try {
       if (mode === 'login') {
-        const res = await api.auth.login(email.trim(), password);
+        const res = await api.auth.login(email.trim(), password, loginStoreSlug || undefined);
         setToken(res.token);
+        setLoginStores([]);
+        setLoginStoreSlug('');
       } else {
         const cleanSlug = slug || slugify(storeName);
         const res = await api.auth.register({
@@ -188,7 +193,14 @@ export default function HomePage() {
       }
       router.push('/painel');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao autenticar. Tente novamente.');
+      const typed = err as Error & { code?: string; details?: Record<string, any> };
+      if (typed.code === 'ambiguous_store') {
+        const stores = Array.isArray(typed.details?.stores) ? typed.details.stores : [];
+        setLoginStores(stores);
+        setError(typed.message || 'Este e-mail está em mais de uma loja. Escolha qual abrir.');
+      } else {
+        setError(typed.message || 'Erro ao autenticar. Tente novamente.');
+      }
     } finally {
       setLoading(false);
     }
@@ -471,6 +483,25 @@ export default function HomePage() {
                   className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
                 />
               </div>
+
+              {mode === 'login' && loginStores.length > 0 && (
+                <div>
+                  <label className="block text-xs font-bold mb-1">Qual loja você quer abrir?</label>
+                  <select
+                    required
+                    value={loginStoreSlug}
+                    onChange={(e) => setLoginStoreSlug(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  >
+                    <option value="">Selecione a loja</option>
+                    {loginStores.map((s) => (
+                      <option key={s.slug} value={s.slug}>
+                        {s.name} ({s.slug})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <button
                 type="submit"

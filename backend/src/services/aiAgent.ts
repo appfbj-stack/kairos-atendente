@@ -14,7 +14,6 @@ import {
   downloadMediaBase64,
   sendText,
   type IncomingWhatsAppMessage,
-  type WhatsAppProvider,
 } from './whatsappGateway.js';
 
 interface StoredMessage {
@@ -266,6 +265,7 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
      FROM stores s
      JOIN niche_templates t ON t.niche = s.niche
      WHERE s.evolution_instance = $1
+       AND s.deleted_at IS NULL
      LIMIT 1`,
     [msg.instance],
   );
@@ -291,8 +291,6 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
       [store.id],
     );
     if (notifyRes.rows.length > 0 && store.owner_phone) {
-      const wp = (store.whatsapp_provider || config.whatsappProvider) as WhatsAppProvider;
-      const tok = decryptSecret(store.whatsapp_token_enc as string | null);
       const alertText =
         allowance.reason === 'plan_expired'
           ? `⏰ *Seu teste grátis de ${config.trialDays} dias terminou!*\n\n` +
@@ -302,14 +300,7 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
             `Loja: *${store.name}*\n` +
             `Você utilizou *${store.messages_used_cycle ?? 0}/${store.monthly_message_limit ?? 0}* mensagens do seu plano atual e a IA foi pausada automaticamente para evitar gastos extras.\n\n` +
             `Para liberar na hora, renove ou faça upgrade no seu painel:\n${config.publicAppUrl}/painel`;
-      void sendText(
-        wp,
-        msg.instance,
-        String(store.owner_phone),
-        alertText,
-        tok,
-        Boolean(store.is_unlimited),
-      );
+      void sendText(msg.instance, String(store.owner_phone), alertText);
     }
     return;
   }
@@ -342,9 +333,6 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
   const multimodalSystemPrompt =
     `${systemPrompt}\n\nCAPACIDADES MULTIMODAIS: Você CONSEGUE ouvir áudios e visualizar imagens, fotos e prints enviados pelo cliente no WhatsApp. Nunca diga que não consegue ouvir áudios ou ver imagens — responda diretamente ao conteúdo recebido. Sempre que apresentar um produto retornado por search_products, envie também de forma natural o link próprio dele (productUrl) se existir, ou o link do catálogo/mini-loja (catalogLink) para o cliente conferir os detalhes.`;
 
-  const provider = (store.whatsapp_provider || config.whatsappProvider) as WhatsAppProvider;
-  const instanceToken = decryptSecret(store.whatsapp_token_enc as string | null);
-
   const userContentParts: any[] = [];
   const safeText = clampIncomingText(msg.text);
   let textEmbeddedInAudio = false;
@@ -352,16 +340,13 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
   if (msg.audioUrl) {
     const audioId = msg.audioMessageId ?? msg.messageId;
     const audioMedia = await downloadMediaBase64(
-      provider,
       msg.instance,
       audioId,
       'audio',
       msg.audioUrl,
-      instanceToken,
-      Boolean(store.is_unlimited),
     );
     console.info('[aiAgent] media audio', {
-      provider,
+      provider: 'waha',
       hasId: Boolean(audioId),
       downloaded: Boolean(audioMedia),
       mime: audioMedia?.mimetype ?? null,
@@ -402,16 +387,13 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
   if (msg.imageUrl) {
     const imageId = msg.imageMessageId ?? msg.messageId;
     const imgMedia = await downloadMediaBase64(
-      provider,
       msg.instance,
       imageId,
       'image',
       msg.imageUrl,
-      instanceToken,
-      Boolean(store.is_unlimited),
     );
     console.info('[aiAgent] media image', {
-      provider,
+      provider: 'waha',
       hasId: Boolean(imageId),
       downloaded: Boolean(imgMedia),
       mime: imgMedia?.mimetype ?? null,
@@ -462,8 +444,10 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
   ];
 
   let finalReply = '';
+  let llmRounds = 0;
 
   for (let round = 0; round < 5; round++) {
+    llmRounds += 1;
     const completion = await callOpenRouter(llmMessages, AI_TOOLS);
     const usage = (completion?.usage ?? {}) as Record<string, unknown>;
     const promptTokens = Number(usage.prompt_tokens) || 0;
@@ -568,12 +552,9 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
             [reason, conv.id],
           );
           await sendText(
-            provider,
             msg.instance,
             String(store.owner_phone),
             `⚠️ *Atendimento Humano Solicitado*\nLoja: ${store.name}\nCliente: ${msg.pushName ?? msg.fromPhone} (${msg.fromPhone})\nMotivo: ${reason}\nA IA foi pausada nessa conversa.`,
-            instanceToken,
-            Boolean(store.is_unlimited),
           );
           toolOutput = { paused: true, reason };
         } else {
@@ -605,18 +586,15 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
     [JSON.stringify(updatedHistory), conv.id],
   );
 
-  const sentOk = await sendText(
-    provider,
-    msg.instance,
-    msg.fromPhone,
-    finalReply,
-    instanceToken,
-    Boolean(store.is_unlimited),
-  );
+  const sentOk = await sendText(msg.instance, msg.fromPhone, finalReply);
   if (sentOk) {
+    // A cota acompanha o custo: cada rodada de LLM consumida (inclusive as
+    // rodadas extras de ferramenta) conta como 1 mensagem. Antes contava só o
+    // turno, então um turno com 5 rodadas custava 5x e era cobrado 1x.
+    const units = Math.max(1, llmRounds);
     await pool.query(
-      `UPDATE stores SET messages_used_cycle = messages_used_cycle + 1, updated_at = NOW() WHERE id = $1`,
-      [store.id],
+      `UPDATE stores SET messages_used_cycle = messages_used_cycle + $2, updated_at = NOW() WHERE id = $1`,
+      [store.id, units],
     );
   }
 }

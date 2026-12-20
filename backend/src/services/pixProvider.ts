@@ -1,3 +1,5 @@
+import { config } from '../config.js';
+
 export type PixProviderName = 'mock' | 'mercadopago' | 'asaas';
 
 export interface CreatePixInput {
@@ -30,11 +32,34 @@ function buildMockBrCode(orderId: string, amount: number): string {
 
 /**
  * Camada desacoplada para geração de Pix dinâmico (mock para testes, Mercado Pago ou Asaas).
+ *
+ * Fail-closed: em produção o mock NUNCA gera BR Code (seria um código falso e
+ * impagável) e um provedor real sem chave também não — o erro sobe para a IA,
+ * que avisa o cliente que o Pix está indisponível.
  */
 export async function createDynamicPix(input: CreatePixInput): Promise<CreatePixResult> {
   const { provider, apiKey, orderId, amount, description, customerName } = input;
 
-  if (provider === 'mercadopago' && apiKey) {
+  if (provider === 'mock') {
+    if (config.isProduction) {
+      throw new Error(
+        'Pix dinâmico indisponível: a loja ainda não configurou um provedor de pagamento real (Mercado Pago ou Asaas). Oriente o cliente a pagar por outro meio.',
+      );
+    }
+    return {
+      provider: 'mock',
+      paymentId: `mock_pix_${orderId}`,
+      qrCode: buildMockBrCode(orderId, amount),
+    };
+  }
+
+  if (!apiKey || !apiKey.trim()) {
+    throw new Error(
+      `Pix dinâmico indisponível: falta a chave de API do provedor "${provider}". Configure a chave no painel da loja.`,
+    );
+  }
+
+  if (provider === 'mercadopago') {
     const res = await fetch('https://api.mercadopago.com/v1/payments', {
       method: 'POST',
       headers: {
@@ -71,7 +96,7 @@ export async function createDynamicPix(input: CreatePixInput): Promise<CreatePix
     };
   }
 
-  if (provider === 'asaas' && apiKey) {
+  if (provider === 'asaas') {
     const dueDate = new Date().toISOString().slice(0, 10);
     const chargeRes = await fetch('https://api.asaas.com/v3/payments', {
       method: 'POST',
@@ -110,12 +135,7 @@ export async function createDynamicPix(input: CreatePixInput): Promise<CreatePix
     };
   }
 
-  // Fallback seguro / ambiente de testes (mock)
-  return {
-    provider: 'mock',
-    paymentId: `mock_pix_${orderId}`,
-    qrCode: buildMockBrCode(orderId, amount),
-  };
+  throw new Error(`Provedor de Pix não suportado: ${provider}`);
 }
 
 /**
@@ -158,7 +178,9 @@ export function parsePixWebhook(provider: PixProviderName, body: unknown): Norma
   // Mock / genérico
   const paymentId = p.pix_payment_id ?? p.paymentId ?? null;
   const orderId = p.order_id ?? p.orderId ?? null;
-  const rawStatus = String(p.status ?? 'paid').toLowerCase();
+  // Sem status explícito o pagamento NÃO é considerado pago (fail-closed):
+  // antes, um payload vazio marcava o pedido como pago.
+  const rawStatus = String(p.status ?? '').toLowerCase();
   if (!paymentId && !orderId) return null;
   const status = ['paid', 'pago', 'approved', 'confirmed'].includes(rawStatus)
     ? 'paid'

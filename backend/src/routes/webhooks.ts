@@ -1,12 +1,12 @@
-import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config.js';
-import { withTransaction } from '../db/pool.js';
+import { pool, withTransaction } from '../db/pool.js';
 import { enqueueIncomingMessage } from '../services/aiAgent.js';
 import { parsePixWebhook, type PixProviderName } from '../services/pixProvider.js';
-import { decryptSecret } from '../utils/crypto.js';
-import { parseIncomingWebhook, sendText, type WhatsAppProvider } from '../services/whatsappGateway.js';
+import { decryptSecret, timingSafeSecretMatch } from '../utils/crypto.js';
+import { extractSessionName, parseIncomingWebhook, sendText } from '../services/whatsappGateway.js';
 
+/** Lê o segredo do header nativo (preferido) ou da query string (legado). */
 function readProvidedSecret(req: { headers: Record<string, unknown>; query: unknown }): string {
   const hdr = req.headers['x-webhook-secret'];
   if (typeof hdr === 'string' && hdr.trim()) return hdr.trim();
@@ -15,39 +15,71 @@ function readProvidedSecret(req: { headers: Record<string, unknown>; query: unkn
   return '';
 }
 
-function timingSafeSecretMatch(provided: string, expected: string): boolean {
-  const a = provided.trim();
-  const b = expected.trim();
-  if (!a || !b) return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
+/**
+ * Autoriza o webhook de WhatsApp escopando por loja.
+ *
+ * Cada loja tem seu próprio segredo (AES-256-GCM no banco). O segredo global
+ * legado só é aceito enquanto `WEBHOOK_ALLOW_LEGACY_GLOBAL_SECRET` estiver
+ * ligado — é a janela de migração das sessões WAHA já criadas.
+ */
+export async function authorizeStoreWebhook(sessionName: string, provided: string): Promise<boolean> {
+  if (!provided) return false;
+
+  const legacyAllowed =
+    config.webhookAllowLegacyGlobalSecret &&
+    Boolean(config.webhookSecret) &&
+    timingSafeSecretMatch(provided, config.webhookSecret);
+  if (legacyAllowed) return true;
+
+  if (!sessionName) return false;
+
+  const res = await pool.query(
+    `SELECT webhook_secret_enc
+     FROM stores
+     WHERE evolution_instance = $1
+       AND deleted_at IS NULL
+     LIMIT 1`,
+    [sessionName],
+  );
+  if (!res.rows.length) return false;
+
+  const own = decryptSecret(res.rows[0].webhook_secret_enc as string | null);
+  if (!own) return false;
+  return timingSafeSecretMatch(provided, own);
 }
 
 export async function webhookRoutes(app: FastifyInstance): Promise<void> {
-  /** Webhook unificado WhatsApp (Orkesio/UAZAPI, WAHA ou Evolution API) — fail-closed */
-  app.post('/api/webhooks/whatsapp', async (req, reply) => {
-    const provided = readProvidedSecret(req);
-    if (!timingSafeSecretMatch(provided, config.webhookSecret)) {
-      return reply.code(401).send({ error: 'unauthorized' });
-    }
+  /** Webhook do WhatsApp (WAHA) — fail-closed e com segredo por loja. */
+  app.post(
+    '/api/webhooks/whatsapp',
+    { config: { rateLimit: { max: 600, timeWindow: '1 minute' } } },
+    async (req, reply) => {
+      const provided = readProvidedSecret(req);
+      const sessionName = extractSessionName(req.body, req.query);
+      if (!(await authorizeStoreWebhook(sessionName, provided))) {
+        return reply.code(401).send({ error: 'unauthorized' });
+      }
 
-    const q = req.query as Record<string, unknown> | undefined;
-    const fallbackInstance = typeof q?.instance === 'string' && q.instance.trim() ? q.instance.trim() : undefined;
-    const msg = parseIncomingWebhook(req.body, fallbackInstance);
-    if (msg) {
-      enqueueIncomingMessage(msg);
-    }
+      const q = req.query as Record<string, unknown> | undefined;
+      const fallbackInstance =
+        typeof q?.instance === 'string' && q.instance.trim() ? q.instance.trim() : undefined;
+      const msg = parseIncomingWebhook(req.body, fallbackInstance);
+      if (msg) {
+        enqueueIncomingMessage(msg);
+      }
 
-    return reply.send({ ok: true, queued: Boolean(msg) });
-  });
+      return reply.send({ ok: true, queued: Boolean(msg) });
+    },
+  );
 
   /**
-   * Webhook Pix idempotente (Mercado Pago, Asaas ou Mock):
+   * Webhook Pix idempotente (Mercado Pago ou Asaas):
    * só atualiza se status != 'pago' e nunca processa o mesmo external_id duas vezes.
    */
-  app.post('/api/webhooks/pix', async (req, reply) => {
+  app.post(
+    '/api/webhooks/pix',
+    { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } },
+    async (req, reply) => {
     const provided = readProvidedSecret(req);
     if (!timingSafeSecretMatch(provided, config.pixWebhookSecret)) {
       return reply.code(401).send({ error: 'unauthorized' });
@@ -55,6 +87,16 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
 
     const q = req.query as Record<string, unknown> | undefined;
     const provider = ((q?.provider as string) || config.pixProvider) as PixProviderName;
+
+    // Em produção o mock não existe: recusar evita que um payload forjado
+    // marque pedido como pago.
+    if (provider === 'mock' && config.isProduction) {
+      return reply.code(400).send({
+        error: 'provider_disabled',
+        message: 'Provedor Pix "mock" desativado em produção.',
+      });
+    }
+
     const normalized = parsePixWebhook(provider, req.body);
 
     if (!normalized) {
@@ -82,6 +124,7 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
          SET status = 'pago', paid_at = NOW(), updated_at = NOW()
          FROM stores s
          WHERE s.id = o.store_id
+           AND s.deleted_at IS NULL
            AND o.status <> 'pago'
            AND (
              ($1::text IS NOT NULL AND o.pix_payment_id = $1::text)
@@ -89,7 +132,7 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
            )
          RETURNING o.id, o.customer_phone, o.customer_name, o.total, o.items,
                    o.delivery_type, o.delivery_address,
-                   s.name AS store_name, s.owner_phone, s.evolution_instance, s.whatsapp_provider, s.whatsapp_token_enc, s.is_unlimited`,
+                   s.name AS store_name, s.owner_phone, s.evolution_instance, s.is_unlimited`,
         [normalized.pixPaymentId, normalized.orderId],
       );
 
@@ -112,7 +155,6 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
 
     if (notifyData.updated) {
       const ord = notifyData.updated;
-      const wp = (ord.whatsapp_provider || config.whatsappProvider) as WhatsAppProvider;
       const instance = String(ord.evolution_instance || 'default');
       const itemsList = (Array.isArray(ord.items) ? ord.items : [])
         .map((it: any) => `• ${it.quantity}x ${it.name}${it.variation ? ` (${it.variation})` : ''}`)
@@ -137,24 +179,9 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
         `Itens:\n${itemsList}\n` +
         `Entrega: ${ord.delivery_type === 'entrega' ? `Entrega (${ord.delivery_address ?? '-'})` : 'Retirada na loja'}`;
 
-      const instanceToken = decryptSecret(ord.whatsapp_token_enc as string | null);
       void Promise.all([
-        sendText(
-          wp,
-          instance,
-          String(ord.customer_phone),
-          customerMsg,
-          instanceToken,
-          Boolean(ord.is_unlimited),
-        ),
-        sendText(
-          wp,
-          instance,
-          String(ord.owner_phone),
-          ownerMsg,
-          instanceToken,
-          Boolean(ord.is_unlimited),
-        ),
+        sendText(instance, String(ord.customer_phone), customerMsg),
+        sendText(instance, String(ord.owner_phone), ownerMsg),
       ]);
     }
 

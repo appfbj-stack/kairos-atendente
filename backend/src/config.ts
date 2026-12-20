@@ -1,7 +1,10 @@
 import 'dotenv/config';
 
+const nodeEnv = (process.env.NODE_ENV ?? 'development').trim();
+
 export const config = {
-  nodeEnv: process.env.NODE_ENV ?? 'development',
+  nodeEnv,
+  isProduction: nodeEnv === 'production',
   port: Number(process.env.PORT ?? 3251),
   databaseUrl:
     process.env.DATABASE_URL ??
@@ -15,18 +18,26 @@ export const config = {
   openRouterApiKey: process.env.OPENROUTER_API_KEY ?? '',
   openRouterModel: process.env.OPENROUTER_MODEL ?? 'google/gemini-2.5-flash-lite',
   openRouterFallbackModel: process.env.OPENROUTER_FALLBACK_MODEL ?? 'openai/gpt-4o-mini',
-  whatsappProvider: (process.env.WHATSAPP_PROVIDER ?? 'orkesio') as 'orkesio' | 'evolution' | 'waha',
+  /**
+   * Gateway WhatsApp único do produto: WAHA.
+   * Os providers uazapi/orkesio e Evolution API foram removidos do produto
+   * (uazapi foi desligado e a Evolution nunca teve instância criada).
+   */
+  whatsappProvider: 'waha' as const,
   salesWhatsappPhone: (process.env.SALES_WHATSAPP_PHONE ?? '5515991522240').replace(/\D/g, ''),
   caktoWebhookSecret: process.env.CAKTO_WEBHOOK_SECRET ?? '',
   trialMessageLimit: Number(process.env.TRIAL_MESSAGE_LIMIT ?? 500),
   trialDays: Number(process.env.TRIAL_DAYS ?? 10),
-  orkesioApiUrl: (process.env.ORKESIO_API_URL ?? 'https://httpskairoscom.uazapi.com').replace(/\/+$/, ''),
-  orkesioInstanceToken: process.env.ORKESIO_INSTANCE_TOKEN ?? '',
   wahaApiUrl: (process.env.WAHA_API_URL ?? 'http://127.0.0.1:8083').replace(/\/+$/, ''),
   wahaApiKey: process.env.WAHA_API_KEY ?? '',
-  evolutionApiUrl: (process.env.EVOLUTION_API_URL ?? 'http://127.0.0.1:3253').replace(/\/+$/, ''),
-  evolutionApiKey: process.env.EVOLUTION_API_KEY ?? '',
+  /**
+   * Segredo global legado do webhook. Aceito apenas durante a migração para o
+   * segredo por loja; desligar com WEBHOOK_ALLOW_LEGACY_GLOBAL_SECRET=false
+   * encerra a janela em que um único segredo serviria para todas as lojas.
+   */
   webhookSecret: process.env.WEBHOOK_SECRET ?? '',
+  webhookAllowLegacyGlobalSecret:
+    (process.env.WEBHOOK_ALLOW_LEGACY_GLOBAL_SECRET ?? 'true').trim().toLowerCase() !== 'false',
   pixProvider: (process.env.PIX_PROVIDER ?? 'mock') as 'mock' | 'mercadopago' | 'asaas',
   pixWebhookSecret: process.env.PIX_WEBHOOK_SECRET ?? '',
   reservationMinutes: Number(process.env.RESERVATION_MINUTES ?? 15),

@@ -5,7 +5,7 @@
 #   2. Snapshot (:rollback) das imagens Docker atuais
 #   3. git pull --ff-only origin main
 #   4. Schema SQL idempotente (database/schema.sql)
-#   5. Build e restart isolado apenas de backend + frontend (sem tocar postgres/evolution nem outros apps)
+#   5. Build e restart isolado apenas de backend + frontend (sem tocar postgres/waha nem outros apps)
 #   6. Smoke tests automáticos (health, HTTPS, plans e webhooks fail-closed 401)
 
 set -euo pipefail

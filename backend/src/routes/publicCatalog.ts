@@ -13,6 +13,7 @@ export async function publicCatalogRoutes(app: FastifyInstance): Promise<void> {
               instagram_url, delivery_fee, owner_phone
        FROM stores
        WHERE slug = $1
+         AND deleted_at IS NULL
        LIMIT 1`,
       [slug.toLowerCase().trim()],
     );

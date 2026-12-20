@@ -13,12 +13,20 @@ import { createDynamicPix, parsePixWebhook } from '../services/pixProvider.js';
 import { calculateDeliveryFee } from '../services/stockService.js';
 import { validateAndDecodeImageDataUrl } from '../routes/uploads.js';
 import {
+  buildWahaWebhookConfig,
+  extractSessionName,
   isSafePublicHttpUrl,
   normalizePhoneFromJid,
   parseIncomingWebhook,
-  resolveOrkesioToken,
+  resolveWahaMediaUrl,
 } from '../services/whatsappGateway.js';
-import { decryptSecret, encryptSecret, verifyHmacSha256 } from '../utils/crypto.js';
+import {
+  decryptSecret,
+  encryptSecret,
+  generateWebhookSecret,
+  timingSafeSecretMatch,
+  verifyHmacSha256,
+} from '../utils/crypto.js';
 
 test('encryptSecret e decryptSecret preservam texto com AES-256-GCM', () => {
   const secret = 'mp_live_chave_super_secreta_123';
@@ -70,91 +78,77 @@ test('parseIncomingWebhook aceita texto WAHA e ignora fromMe e grupos', () => {
   assert.equal(group, null);
 });
 
-test('parseIncomingWebhook aceita imagem Evolution API', () => {
-  const valid = parseIncomingWebhook({
-    event: 'messages.upsert',
-    instance: 'loja_adega',
-    data: {
-      key: { remoteJid: '5515988882222@s.whatsapp.net', fromMe: false, id: 'evo-1' },
-      pushName: 'Maria',
-      message: {
-        imageMessage: {
-          url: 'https://example.com/foto.jpg',
-          caption: 'Tem esse?',
-        },
-      },
+test('parseIncomingWebhook aceita imagem e audio do WAHA', () => {
+  const image = parseIncomingWebhook({
+    event: 'message.any',
+    session: 'loja_adega',
+    payload: {
+      id: 'waha-img-1',
+      fromMe: false,
+      from: '5515988882222@c.us',
+      body: 'Tem esse?',
+      hasMedia: true,
+      media: { url: 'http://waha:3000/api/download/loja_adega/waha-img-1.jpg', mimetype: 'image/jpeg' },
     },
   });
-  assert.ok(valid);
-  assert.equal(valid.provider, 'evolution');
-  assert.equal(valid.imageUrl, 'https://example.com/foto.jpg');
-  assert.equal(valid.text, 'Tem esse?');
+  assert.ok(image);
+  assert.equal(image.provider, 'waha');
+  assert.equal(image.instance, 'loja_adega');
+  assert.equal(image.imageUrl, 'http://waha:3000/api/download/loja_adega/waha-img-1.jpg');
+  assert.equal(image.audioUrl, null);
+  assert.equal(image.text, 'Tem esse?');
+
+  const audio = parseIncomingWebhook({
+    event: 'message.any',
+    session: 'loja_adega',
+    payload: {
+      id: 'waha-audio-1',
+      fromMe: false,
+      from: '5515988882222@c.us',
+      body: '',
+      hasMedia: true,
+      media: { url: 'http://waha:3000/api/download/loja_adega/waha-audio-1.ogg', mimetype: 'audio/ogg' },
+    },
+  });
+  assert.ok(audio);
+  assert.equal(audio.audioUrl, 'http://waha:3000/api/download/loja_adega/waha-audio-1.ogg');
+  assert.equal(audio.imageUrl, null);
 });
 
-test('parseIncomingWebhook aceita UAZAPI v2 legado (EventType: messages)', () => {
-  const valid = parseIncomingWebhook(
-    {
-      EventType: 'messages',
-      instanceName: 'kairos_inst',
-      message: {
-        messageid: 'uaz-1',
-        chatid: '5515977773333@c.us',
-        sender: '5515977773333@c.us',
-        senderName: 'Carlos',
-        fromMe: false,
-        wasSentByApi: false,
-        isGroup: false,
-        messageType: 'text',
-        text: 'Quero criar um app de oficina',
-      },
-    },
-    'kairos_demo',
-  );
-  assert.ok(valid);
-  assert.equal(valid.provider, 'orkesio');
-  assert.equal(valid.instance, 'kairos_demo');
-  assert.equal(valid.fromPhone, '5515977773333');
-  assert.equal(valid.text, 'Quero criar um app de oficina');
-
-  const selfSent = parseIncomingWebhook({
-    EventType: 'messages',
-    message: { fromMe: false, wasSentByApi: true, sender: '5515977773333@c.us', text: 'eco' },
+test('parseIncomingWebhook ignora eventos que não são mensagem (ex.: session.status)', () => {
+  const status = parseIncomingWebhook({
+    event: 'session.status',
+    session: 'loja_tenis',
+    payload: { id: 'loja_tenis', status: 'WORKING' },
   });
-  assert.equal(selfSent, null);
+  assert.equal(status, null);
 });
 
-test('parseIncomingWebhook aceita Orkesio v3 (type: message.received)', () => {
-  const valid = parseIncomingWebhook(
-    {
-      type: 'message.received',
-      inbox: { id: 'inbox_1', name: 'ElOpVG' },
-      data: {
-        message: {
-          id: 'ork-1',
-          type: 'text',
-          direction: 'in',
-          text: 'Bom dia!',
-          author: { phone: '5515966664444', name: 'Lucas' },
-        },
-        chat: { id: '5515966664444@c.us', is_group: false },
-      },
-    },
-    'kairos_demo',
-  );
-  assert.ok(valid);
-  assert.equal(valid.provider, 'orkesio');
-  assert.equal(valid.instance, 'kairos_demo');
-  assert.equal(valid.fromPhone, '5515966664444');
-  assert.equal(valid.text, 'Bom dia!');
+test('extractSessionName acha a sessão no corpo do WAHA e na query (legado)', () => {
+  assert.equal(extractSessionName({ event: 'message.any', session: 'loja_kairos_demo' }), 'loja_kairos_demo');
+  assert.equal(extractSessionName({ event: 'message.any' }, { instance: 'loja_legado' }), 'loja_legado');
+  assert.equal(extractSessionName({}, {}), '');
+});
 
-  const groupMsg = parseIncomingWebhook({
-    type: 'message.received',
-    data: {
-      message: { type: 'text', direction: 'in', text: 'oi grupo', author: { phone: '5515966664444' } },
-      chat: { id: '120363000@g.us', is_group: true },
-    },
-  });
-  assert.equal(groupMsg, null);
+test('buildWahaWebhookConfig manda o segredo em header, nunca na URL', () => {
+  const cfg = buildWahaWebhookConfig('https://exemplo.com/api/webhooks/whatsapp', 'segredo_123');
+  assert.equal(cfg.url, 'https://exemplo.com/api/webhooks/whatsapp');
+  assert.equal(cfg.url.includes('segredo_123'), false);
+  assert.deepEqual(cfg.customHeaders, [{ name: 'x-webhook-secret', value: 'segredo_123' }]);
+  assert.ok(cfg.events.includes('message.any'));
+
+  const semSegredo = buildWahaWebhookConfig('https://exemplo.com/api/webhooks/whatsapp', null);
+  assert.equal(semSegredo.customHeaders, undefined);
+});
+
+test('resolveWahaMediaUrl reescreve host interno do WAHA e preserva o caminho', () => {
+  const rewritten = resolveWahaMediaUrl('http://localhost:3000/api/download/loja_x/msg-1.jpg');
+  assert.ok(rewritten);
+  assert.equal(rewritten.endsWith('/api/download/loja_x/msg-1.jpg'), true);
+  assert.equal(rewritten.includes('localhost'), false);
+
+  const publica = resolveWahaMediaUrl('https://cdn.exemplo.com/foto.jpg');
+  assert.equal(publica, 'https://cdn.exemplo.com/foto.jpg');
 });
 
 test('normalizePhoneFromJid remove sufixo multi-device (:3) do WhatsApp', () => {
@@ -163,23 +157,18 @@ test('normalizePhoneFromJid remove sufixo multi-device (:3) do WhatsApp', () => 
   assert.equal(normalizePhoneFromJid('5515991522240@s.whatsapp.net'), '5515991522240');
 });
 
-test('parseIncomingWebhook UAZAPI prioriza telefone real sobre @lid', () => {
-  const valid = parseIncomingWebhook(
-    {
-      EventType: 'messages',
-      message: {
-        messageid: 'uaz-lid-1',
-        sender: '78971597271125@lid',
-        chatid: '5515992724313@s.whatsapp.net',
-        fromMe: false,
-        wasSentByApi: false,
-        isGroup: false,
-        messageType: 'text',
-        text: 'Oi, tudo bem?',
-      },
+test('parseIncomingWebhook prioriza telefone real sobre @lid', () => {
+  const valid = parseIncomingWebhook({
+    event: 'message.any',
+    session: 'loja_kairos_demo',
+    payload: {
+      id: 'waha-lid-1',
+      fromMe: false,
+      from: '78971597271125@lid',
+      chatId: '5515992724313@s.whatsapp.net',
+      body: 'Oi, tudo bem?',
     },
-    'loja_kairos_demo',
-  );
+  });
   assert.ok(valid);
   assert.equal(valid.fromPhone, '5515992724313');
 });
@@ -243,51 +232,6 @@ test('estimateCostUsd calcula custo do Gemini Flash-Lite e prioriza valor report
   assert.equal(reported, 0.00075);
 });
 
-test('parseIncomingWebhook UAZAPI aceita AudioMessage sem fileURL usando messageid', () => {
-  const valid = parseIncomingWebhook(
-    {
-      EventType: 'messages',
-      message: {
-        messageid: 'AUDIO123',
-        chatid: '5515992724313@s.whatsapp.net',
-        fromMe: false,
-        wasSentByApi: false,
-        isGroup: false,
-        messageType: 'AudioMessage',
-        fileURL: '',
-        text: '',
-      },
-    },
-    'loja_kairos_demo',
-  );
-  assert.ok(valid);
-  assert.equal(valid.messageId, 'AUDIO123');
-  assert.equal(valid.audioUrl, 'orkesio:audio');
-});
-
-test('parseIncomingWebhook UAZAPI aceita ImageMessage com content.caption', () => {
-  const valid = parseIncomingWebhook(
-    {
-      EventType: 'messages',
-      message: {
-        messageid: 'IMG456',
-        chatid: '5515992724313@s.whatsapp.net',
-        fromMe: false,
-        wasSentByApi: false,
-        isGroup: false,
-        messageType: 'ImageMessage',
-        fileURL: '',
-        content: { caption: 'Quanto custa esse modelo?' },
-      },
-    },
-    'loja_kairos_demo',
-  );
-  assert.ok(valid);
-  assert.equal(valid.messageId, 'IMG456');
-  assert.equal(valid.imageUrl, 'orkesio:image');
-  assert.equal(valid.text, 'Quanto custa esse modelo?');
-});
-
 test('verifyCaktoAuth valida HMAC-SHA256, shared secret e fail-closed sem secret', async () => {
   const crypto = await import('node:crypto');
   const raw = '{"event":"purchase_approved","data":{"amount":79.47}}';
@@ -326,6 +270,28 @@ test('parseCaktoEvent e resolvePlanFromCaktoEvent casam os 3 planos (49,47 / 79,
     assert.equal(matched.slug, expectedSlug);
     assert.equal(matched.messagesPerMonth, expectedMsgs);
   }
+});
+
+test('parseCaktoEvent trata valores em reais (Cakto envia reais, nao centavos)', () => {
+  const body = { event: 'purchase_approved', data: { id: 'evt_grande', amount: 1500.5 } };
+  const ev = parseCaktoEvent(JSON.stringify(body), body);
+  assert.ok(ev);
+  assert.equal(ev.amountCents, 150050);
+  assert.equal(ev.amountRaw, 1500.5);
+
+  const stringBody = { event: 'purchase_approved', data: { id: 'evt_str', amount: '49.47' } };
+  const evStr = parseCaktoEvent(JSON.stringify(stringBody), stringBody);
+  assert.ok(evStr);
+  assert.equal(evStr.amountCents, 4947);
+});
+
+test('resolvePlanFromCaktoEvent aceita o payload em centavos como plano B', () => {
+  const catalog = getAtendentePlansCatalog({});
+  // Plano B: se a Cakto passar a enviar centavos, o valor cru casa com priceCents.
+  const ev = { productId: null, offerId: null, amountCents: 494700, amountRaw: 4947 };
+  const matched = resolvePlanFromCaktoEvent(catalog, ev);
+  assert.ok(matched);
+  assert.equal(matched.slug, 'basico');
 });
 
 test('checkStoreMessageAllowance respeita modo ilimitado e trava rigorosamente no limite', () => {
@@ -421,10 +387,51 @@ test('isSafePublicHttpUrl permite HTTPS público e bloqueia URLs internas/privad
   assert.equal(isSafePublicHttpUrl('file:///etc/passwd'), false);
 });
 
-test('resolveOrkesioToken isola lojas normais do token master do servidor', () => {
-  assert.equal(resolveOrkesioToken('meu_token_proprio', false), 'meu_token_proprio');
-  assert.equal(resolveOrkesioToken(null, false), '');
-  assert.equal(resolveOrkesioToken('', false), '');
-  // Quando allowServerDefault = true (conta master), pode usar o token configurado no env (ou vazio em teste)
-  assert.equal(resolveOrkesioToken('proprio_master', true), 'proprio_master');
+test('timingSafeSecretMatch compara segredos e rejeita vazios', () => {
+  assert.equal(timingSafeSecretMatch('abc', 'abc'), true);
+  assert.equal(timingSafeSecretMatch(' abc ', 'abc'), true);
+  assert.equal(timingSafeSecretMatch('abc', 'abd'), false);
+  assert.equal(timingSafeSecretMatch('', 'abc'), false);
+  assert.equal(timingSafeSecretMatch('abc', ''), false);
+});
+
+test('generateWebhookSecret devolve segredo aleatorio de 48 hex', () => {
+  const a = generateWebhookSecret();
+  const b = generateWebhookSecret();
+  assert.equal(a.length, 48);
+  assert.match(a, /^[0-9a-f]{48}$/);
+  assert.notEqual(a, b);
+});
+
+test('createDynamicPix recusa provedor real sem chave (fail-closed) e mock sem status', async () => {
+  await assert.rejects(
+    () =>
+      createDynamicPix({
+        provider: 'mercadopago',
+        apiKey: null,
+        orderId: '22222222-2222-3333-4444-555555555555',
+        amount: 10,
+        description: 'Teste',
+        customerName: 'Ana',
+      }),
+    /Mercado Pago|chave de API/i,
+  );
+
+  await assert.rejects(
+    () =>
+      createDynamicPix({
+        provider: 'asaas',
+        apiKey: '   ',
+        orderId: '33333333-2222-3333-4444-555555555555',
+        amount: 10,
+        description: 'Teste',
+        customerName: 'Ana',
+      }),
+    /Asaas|chave de API/i,
+  );
+
+  // Payload Pix sem status explícito NÃO pode marcar o pedido como pago.
+  const semStatus = parsePixWebhook('mock', { pix_payment_id: 'mock_pix_1' });
+  assert.ok(semStatus);
+  assert.equal(semStatus.status, 'pending');
 });

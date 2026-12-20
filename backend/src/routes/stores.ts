@@ -7,9 +7,9 @@ import { checkStoreMessageAllowance, getStoreImageLimit } from '../services/cakt
 import {
   ensureSessionAndGetQr,
   getConnectionStatus,
-  type WhatsAppProvider,
+  updateWahaSessionWebhook,
 } from '../services/whatsappGateway.js';
-import { decryptSecret, encryptSecret, sanitizePhone } from '../utils/crypto.js';
+import { decryptSecret, encryptSecret, generateWebhookSecret, sanitizePhone } from '../utils/crypto.js';
 import { cleanupUnusedStoreUpload, countAndPruneStoreUploads } from './uploads.js';
 
 const updateStoreSchema = z.object({
@@ -30,11 +30,16 @@ const updateStoreSchema = z.object({
     .optional(),
   pixProvider: z.enum(['mock', 'mercadopago', 'asaas']).optional(),
   pixApiKey: z.string().max(500).optional(),
-  whatsappProvider: z.enum(['orkesio', 'evolution', 'waha']).optional(),
-  whatsappToken: z.string().max(300).optional(),
+  whatsappProvider: z.literal('waha').optional(),
   aiEnabled: z.boolean().optional(),
   ownerPhone: z.string().min(10).max(25).optional(),
 });
+
+/** URL do webhook de WhatsApp (o segredo vai em header, não na URL). */
+function buildWebhookUrl(): string {
+  return `${config.publicAppUrl}/api/webhooks/whatsapp`;
+}
+
 
 export async function storeRoutes(app: FastifyInstance): Promise<void> {
   /** Lista pública dos 12 templates de nicho */
@@ -51,10 +56,11 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
       `SELECT id, slug, name, niche, logo_url, primary_color, address, business_hours,
               instagram_url, delivery_fee, pix_provider,
               (pix_api_key_enc IS NOT NULL) AS pix_key_configured,
-              whatsapp_provider, (whatsapp_token_enc IS NOT NULL) AS whatsapp_token_configured,
+              whatsapp_provider, (webhook_secret_enc IS NOT NULL) AS webhook_secret_configured,
               evolution_instance, ai_enabled, owner_phone, created_at, updated_at
        FROM stores
        WHERE id = $1
+         AND deleted_at IS NULL
        LIMIT 1`,
       [req.auth!.storeId],
     );
@@ -91,9 +97,6 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
     if (d.pixProvider !== undefined) add('pix_provider', d.pixProvider);
     if (d.pixApiKey && d.pixApiKey.trim()) add('pix_api_key_enc', encryptSecret(d.pixApiKey.trim()));
     if (d.whatsappProvider !== undefined) add('whatsapp_provider', d.whatsappProvider);
-    if (d.whatsappToken && d.whatsappToken.trim()) {
-      add('whatsapp_token_enc', encryptSecret(d.whatsappToken.trim()));
-    }
     if (d.aiEnabled !== undefined) add('ai_enabled', d.aiEnabled);
     if (d.ownerPhone !== undefined) add('owner_phone', sanitizePhone(d.ownerPhone));
 
@@ -115,10 +118,11 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
 
     const res = await pool.query(
       `UPDATE stores SET ${fields.join(', ')} WHERE id = $${i}
+         AND deleted_at IS NULL
        RETURNING id, slug, name, niche, logo_url, primary_color, address, business_hours,
                  instagram_url, delivery_fee, pix_provider,
                  (pix_api_key_enc IS NOT NULL) AS pix_key_configured,
-                 whatsapp_provider, (whatsapp_token_enc IS NOT NULL) AS whatsapp_token_configured,
+                 whatsapp_provider, (webhook_secret_enc IS NOT NULL) AS webhook_secret_configured,
                  evolution_instance, ai_enabled, owner_phone, updated_at`,
       values,
     );
@@ -130,7 +134,7 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ store: res.rows[0] });
   });
 
-  /** Gera QR Code para conectar o WhatsApp da loja (Orkesio/UAZAPI, Evolution ou WAHA) */
+  /** Gera QR Code para conectar o WhatsApp da loja (WAHA) */
   app.post(
     '/api/store/whatsapp/qr',
     {
@@ -139,7 +143,8 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
     },
     async (req, reply) => {
       const res = await pool.query(
-        `SELECT slug, evolution_instance, whatsapp_provider, whatsapp_token_enc, is_unlimited FROM stores WHERE id = $1 LIMIT 1`,
+        `SELECT slug, evolution_instance, whatsapp_provider, webhook_secret_enc, is_unlimited
+         FROM stores WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
         [req.auth!.storeId],
       );
       if (!res.rows.length) {
@@ -147,53 +152,93 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const row = res.rows[0];
-      const provider = (row.whatsapp_provider || config.whatsappProvider) as WhatsAppProvider;
       const instanceName = row.evolution_instance || `loja_${String(row.slug).replace(/-/g, '_')}`;
-      const instanceToken = decryptSecret(row.whatsapp_token_enc as string | null);
-      const webhookBase =
-        provider === 'evolution' && config.evolutionApiUrl.includes('evolution:')
-          ? `http://backend:${config.port}`
-          : config.publicAppUrl;
-      const queryParams = new URLSearchParams();
-      if (config.webhookSecret) queryParams.set('secret', config.webhookSecret);
-      if (provider === 'orkesio') queryParams.set('instance', instanceName);
-      const qs = queryParams.toString();
-      const webhookUrl = qs
-        ? `${webhookBase}/api/webhooks/whatsapp?${qs}`
-        : `${webhookBase}/api/webhooks/whatsapp`;
+      const secret = decryptSecret(row.webhook_secret_enc as string | null);
+      const webhookUrl = buildWebhookUrl();
 
-      const qr = await ensureSessionAndGetQr(
-        provider,
-        instanceName,
-        webhookUrl,
-        instanceToken,
-        Boolean(row.is_unlimited),
-      );
-      return reply.send({ provider, instance: instanceName, ...qr });
+      const qr = await ensureSessionAndGetQr(instanceName, webhookUrl, secret);
+      return reply.send({ provider: 'waha', instance: instanceName, ...qr });
     },
   );
 
   /** Consulta o status em tempo real da conexão WhatsApp da loja */
   app.get('/api/store/whatsapp/status', { preHandler: requireAuth }, async (req, reply) => {
     const res = await pool.query(
-      `SELECT slug, evolution_instance, whatsapp_provider, whatsapp_token_enc, is_unlimited FROM stores WHERE id = $1 LIMIT 1`,
+      `SELECT slug, evolution_instance, whatsapp_provider, is_unlimited
+       FROM stores WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
       [req.auth!.storeId],
     );
     if (!res.rows.length) {
       return reply.code(404).send({ error: 'not_found', message: 'Loja não encontrada.' });
     }
     const row = res.rows[0];
-    const provider = (row.whatsapp_provider || config.whatsappProvider) as WhatsAppProvider;
     const instanceName = row.evolution_instance || `loja_${String(row.slug).replace(/-/g, '_')}`;
-    const instanceToken = decryptSecret(row.whatsapp_token_enc as string | null);
-    const status = await getConnectionStatus(
-      provider,
-      instanceName,
-      instanceToken,
-      Boolean(row.is_unlimited),
-    );
-    return reply.send({ provider, instance: instanceName, ...status });
+    const status = await getConnectionStatus(instanceName);
+    return reply.send({ provider: 'waha', instance: instanceName, ...status });
   });
+
+  /** Segredo do webhook da loja + URL a configurar no gateway */
+  app.get('/api/store/whatsapp/webhook', { preHandler: requireAuth }, async (req, reply) => {
+    const res = await pool.query(
+      `SELECT slug, evolution_instance, webhook_secret_enc
+       FROM stores WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
+      [req.auth!.storeId],
+    );
+    if (!res.rows.length) {
+      return reply.code(404).send({ error: 'not_found', message: 'Loja não encontrada.' });
+    }
+    const row = res.rows[0];
+    const instanceName = row.evolution_instance || `loja_${String(row.slug).replace(/-/g, '_')}`;
+    const secret = decryptSecret(row.webhook_secret_enc as string | null);
+    return reply.send({
+      provider: 'waha',
+      instance: instanceName,
+      webhookUrl: buildWebhookUrl(),
+      secret: secret ?? null,
+      header: 'x-webhook-secret',
+      configured: Boolean(secret),
+    });
+  });
+
+  /**
+   * Gera um novo segredo de webhook da loja e reaplica o webhook na sessão WAHA.
+   * O segredo viaja em header (`x-webhook-secret`), nunca na URL.
+   */
+  app.post(
+    '/api/store/whatsapp/webhook/rotate',
+    {
+      preHandler: requireAuth,
+      config: { rateLimit: { max: 5, timeWindow: '10 minutes' } },
+    },
+    async (req, reply) => {
+      const res = await pool.query(
+        `SELECT slug, evolution_instance FROM stores WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
+        [req.auth!.storeId],
+      );
+      if (!res.rows.length) {
+        return reply.code(404).send({ error: 'not_found', message: 'Loja não encontrada.' });
+      }
+      const row = res.rows[0];
+      const instanceName = row.evolution_instance || `loja_${String(row.slug).replace(/-/g, '_')}`;
+      const secret = generateWebhookSecret();
+
+      await pool.query(
+        `UPDATE stores SET webhook_secret_enc = $1, updated_at = NOW() WHERE id = $2`,
+        [encryptSecret(secret), req.auth!.storeId],
+      );
+
+      const applied = await updateWahaSessionWebhook(instanceName, buildWebhookUrl(), secret);
+      return reply.send({
+        ok: true,
+        provider: 'waha',
+        instance: instanceName,
+        webhookUrl: buildWebhookUrl(),
+        secret,
+        header: 'x-webhook-secret',
+        appliedToGateway: applied,
+      });
+    },
+  );
 
   /** Consumo de mensagens, armazenamento e (somente Master) tokens/custo real */
   app.get('/api/store/usage', { preHandler: requireAuth }, async (req, reply) => {
@@ -292,7 +337,7 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
         imageLimit,
         remainingImages: imageLimit === null ? null : Math.max(0, imageLimit - imagesUsed),
       },
-      countingRule: '1 resposta enviada pela IA = 1 mensagem',
+      countingRule: '1 resposta da IA = 1 mensagem (cada rodada extra de ferramenta também conta)',
       recentMessages: recentRes.rows.map((row) => ({
         id: row.id,
         customer_phone: row.customer_phone,
