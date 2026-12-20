@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { api, formatBrl, getToken, setToken, type NicheTemplate, type PlanCatalogItem } from '@/lib/api';
+import { trackPixelEvent } from '@/lib/pixel';
 
 const FALLBACK_NICHES: NicheTemplate[] = [
   { niche: 'calcados', display_name: 'Calçados & Tênis', icon: 'footprints', variation_hint: '38, 39, 40, 41, 42' },
@@ -178,6 +179,7 @@ export default function HomePage() {
           ownerPhone: ownerPhone.trim(),
         });
         setToken(res.token);
+        trackPixelEvent('CompleteRegistration', { content_name: storeName.trim(), content_category: niche });
       }
       router.push('/painel');
     } catch (err) {
@@ -188,6 +190,11 @@ export default function HomePage() {
   };
 
   const handlePlanSelect = (plan: PlanCatalogItem) => {
+    trackPixelEvent('InitiateCheckout', {
+      content_name: plan.name,
+      value: plan.priceMonthly,
+      currency: 'BRL',
+    });
     if (plan.checkoutUrl) {
       window.open(plan.checkoutUrl, '_blank', 'noopener,noreferrer');
       return;
@@ -233,6 +240,7 @@ export default function HomePage() {
               href={generalDoubtUrl}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={() => trackPixelEvent('Contact', { content_name: 'WhatsApp Dúvidas Header' })}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition"
             >
               <MessageCircle className="w-3.5 h-3.5" />
@@ -273,6 +281,7 @@ export default function HomePage() {
                 href={generalDoubtUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={() => trackPixelEvent('Contact', { content_name: 'WhatsApp Dúvidas Hero' })}
                 className="inline-flex items-center gap-2 px-5 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm shadow-md transition"
               >
                 <MessageCircle className="w-4 h-4" />
@@ -635,6 +644,7 @@ export default function HomePage() {
                         href={doubtUrl}
                         target="_blank"
                         rel="noopener noreferrer"
+                        onClick={() => trackPixelEvent('Contact', { content_name: `WhatsApp Dúvidas ${plan.name}` })}
                         className="w-full py-2.5 rounded-xl border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 text-xs font-bold flex items-center justify-center gap-1.5 transition"
                       >
                         <MessageCircle className="w-3.5 h-3.5" />
@@ -666,6 +676,7 @@ export default function HomePage() {
                 href={generalDoubtUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={() => trackPixelEvent('Contact', { content_name: 'WhatsApp Dúvidas CTA' })}
                 className="inline-flex items-center gap-2 px-7 py-4 rounded-2xl bg-white text-emerald-800 hover:bg-emerald-50 font-black text-sm shadow-lg transition"
               >
                 <MessageCircle className="w-5 h-5" />
@@ -685,6 +696,7 @@ export default function HomePage() {
         href={generalDoubtUrl}
         target="_blank"
         rel="noopener noreferrer"
+        onClick={() => trackPixelEvent('Contact', { content_name: 'WhatsApp Flutuante' })}
         aria-label="Tirar dúvidas no WhatsApp"
         className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 px-4 py-3 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs shadow-2xl transition hover:scale-105"
       >

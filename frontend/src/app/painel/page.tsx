@@ -41,6 +41,7 @@ import {
   type Store,
   type StoreUsageResponse,
 } from '@/lib/api';
+import { trackPixelEvent } from '@/lib/pixel';
 
 type Tab = 'loja' | 'whatsapp' | 'produtos' | 'pedidos';
 
@@ -600,6 +601,13 @@ export default function PainelPage() {
                     href={href}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={() =>
+                      trackPixelEvent('InitiateCheckout', {
+                        content_name: p.name,
+                        value: p.priceMonthly,
+                        currency: 'BRL',
+                      })
+                    }
                     className={`p-3 rounded-xl border text-xs transition hover:border-teal-500 ${
                       p.popular
                         ? 'border-teal-500 bg-teal-50/50 dark:bg-teal-950/30'
