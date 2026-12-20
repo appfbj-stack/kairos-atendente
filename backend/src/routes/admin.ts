@@ -1,0 +1,167 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { pool } from '../db/pool.js';
+import { requireSuperAdmin } from '../middleware/auth.js';
+
+const toggleStoreAiSchema = z.object({
+  aiEnabled: z.boolean(),
+});
+
+const toggleUserStatusSchema = z.object({
+  active: z.boolean(),
+});
+
+export async function adminRoutes(app: FastifyInstance): Promise<void> {
+  app.get('/api/admin/overview', { preHandler: requireSuperAdmin }, async (_req, reply) => {
+    const [storesRes, usersRes, prodsRes, ordersRes, convsRes] = await Promise.all([
+      pool.query(`SELECT COUNT(*)::int AS total FROM stores`),
+      pool.query(`SELECT COUNT(*)::int AS total FROM store_users`),
+      pool.query(`SELECT COUNT(*)::int AS total FROM products WHERE active = true`),
+      pool.query(`
+        SELECT
+          COUNT(*)::int AS total,
+          COUNT(*) FILTER (WHERE status = 'pago' OR status = 'entregue')::int AS paid,
+          COALESCE(SUM(total) FILTER (WHERE status = 'pago' OR status = 'entregue'), 0)::numeric(12,2) AS revenue
+        FROM orders
+      `),
+      pool.query(`
+        SELECT
+          COUNT(*)::int AS total,
+          COUNT(*) FILTER (WHERE ai_paused = true)::int AS paused
+        FROM conversations
+      `),
+    ]);
+
+    return reply.send({
+      overview: {
+        storesTotal: storesRes.rows[0].total as number,
+        usersTotal: usersRes.rows[0].total as number,
+        productsActive: prodsRes.rows[0].total as number,
+        ordersTotal: ordersRes.rows[0].total as number,
+        ordersPaid: ordersRes.rows[0].paid as number,
+        revenuePaid: Number(ordersRes.rows[0].revenue ?? 0),
+        conversationsTotal: convsRes.rows[0].total as number,
+        aiPausedCount: convsRes.rows[0].paused as number,
+      },
+    });
+  });
+
+  app.get('/api/admin/stores', { preHandler: requireSuperAdmin }, async (_req, reply) => {
+    const res = await pool.query(`
+      SELECT
+        s.id,
+        s.slug,
+        s.name,
+        s.niche,
+        s.owner_phone,
+        s.whatsapp_provider,
+        s.evolution_instance,
+        s.pix_provider,
+        s.ai_enabled,
+        s.created_at,
+        (SELECT u.email FROM store_users u WHERE u.store_id = s.id ORDER BY u.created_at ASC LIMIT 1) AS owner_email,
+        (SELECT COUNT(*)::int FROM products p WHERE p.store_id = s.id) AS products_count,
+        (SELECT COUNT(*)::int FROM orders o WHERE o.store_id = s.id) AS orders_count
+      FROM stores s
+      ORDER BY s.created_at DESC
+    `);
+
+    return reply.send({ stores: res.rows });
+  });
+
+  app.patch('/api/admin/stores/:id/ai', { preHandler: requireSuperAdmin }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const parsed = toggleStoreAiSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'validation_error', details: parsed.error.flatten() });
+    }
+    const res = await pool.query(
+      `UPDATE stores SET ai_enabled = $1, updated_at = NOW() WHERE id = $2 RETURNING id, ai_enabled`,
+      [parsed.data.aiEnabled, id],
+    );
+    if (!res.rows.length) {
+      return reply.code(404).send({ error: 'not_found', message: 'Loja não encontrada.' });
+    }
+    return reply.send({ store: res.rows[0] });
+  });
+
+  app.delete('/api/admin/stores/:id', { preHandler: requireSuperAdmin }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (id === req.auth!.storeId) {
+      return reply.code(400).send({
+        error: 'cannot_delete_own_store',
+        message: 'Não é permitido excluir a loja vinculada ao Super Admin.',
+      });
+    }
+    const res = await pool.query(`DELETE FROM stores WHERE id = $1 RETURNING id`, [id]);
+    if (!res.rows.length) {
+      return reply.code(404).send({ error: 'not_found', message: 'Loja não encontrada.' });
+    }
+    return reply.send({ ok: true, id });
+  });
+
+  app.get('/api/admin/users', { preHandler: requireSuperAdmin }, async (_req, reply) => {
+    const res = await pool.query(`
+      SELECT
+        u.id,
+        u.name,
+        u.email,
+        u.role,
+        u.active,
+        u.store_id,
+        u.created_at,
+        s.name AS store_name,
+        s.slug AS store_slug
+      FROM store_users u
+      JOIN stores s ON s.id = u.store_id
+      ORDER BY u.created_at DESC
+    `);
+    return reply.send({ users: res.rows });
+  });
+
+  app.patch('/api/admin/users/:id/status', { preHandler: requireSuperAdmin }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const parsed = toggleUserStatusSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'validation_error', details: parsed.error.flatten() });
+    }
+    const check = await pool.query(`SELECT id, role FROM store_users WHERE id = $1 LIMIT 1`, [id]);
+    if (!check.rows.length) {
+      return reply.code(404).send({ error: 'not_found', message: 'Usuário não encontrado.' });
+    }
+    if (check.rows[0].role === 'superadmin') {
+      return reply.code(400).send({
+        error: 'cannot_modify_superadmin',
+        message: 'Não é permitido desativar uma conta Super Admin.',
+      });
+    }
+    const res = await pool.query(
+      `UPDATE store_users SET active = $1 WHERE id = $2 RETURNING id, active`,
+      [parsed.data.active, id],
+    );
+    return reply.send({ user: res.rows[0] });
+  });
+
+  app.get('/api/admin/orders', { preHandler: requireSuperAdmin }, async (_req, reply) => {
+    const res = await pool.query(`
+      SELECT
+        o.id,
+        o.store_id,
+        s.name AS store_name,
+        s.slug AS store_slug,
+        o.customer_phone,
+        o.customer_name,
+        o.items,
+        o.delivery_type,
+        o.delivery_address,
+        o.total,
+        o.status,
+        o.created_at
+      FROM orders o
+      JOIN stores s ON s.id = o.store_id
+      ORDER BY o.created_at DESC
+      LIMIT 100
+    `);
+    return reply.send({ orders: res.rows });
+  });
+}

@@ -89,6 +89,60 @@ export interface Conversation {
   updated_at: string;
 }
 
+export interface AdminOverview {
+  storesTotal: number;
+  usersTotal: number;
+  productsActive: number;
+  ordersTotal: number;
+  ordersPaid: number;
+  revenuePaid: number;
+  conversationsTotal: number;
+  aiPausedCount: number;
+}
+
+export interface AdminStoreRow {
+  id: string;
+  slug: string;
+  name: string;
+  niche: string;
+  owner_phone: string;
+  owner_email: string | null;
+  whatsapp_provider: string;
+  evolution_instance: string | null;
+  pix_provider: string;
+  ai_enabled: boolean;
+  products_count: number;
+  orders_count: number;
+  created_at: string;
+}
+
+export interface AdminUserRow {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  active: boolean;
+  store_id: string;
+  store_name: string;
+  store_slug: string;
+  created_at: string;
+}
+
+export interface AdminOrderRow {
+  id: string;
+  store_id: string;
+  store_name: string;
+  store_slug: string;
+  customer_phone: string;
+  customer_name: string | null;
+  items: OrderItem[];
+  delivery_type: 'retirada' | 'entrega';
+  delivery_address: string | null;
+  total: number;
+  status: Order['status'];
+  created_at: string;
+}
+
 export interface PublicStoreResponse {
   store: {
     slug: string;
@@ -233,6 +287,27 @@ export const api = {
 
   publicStore: (slug: string) =>
     apiRequest<PublicStoreResponse>('GET', `/api/public/stores/${encodeURIComponent(slug)}`, undefined, false),
+
+  admin: {
+    overview: () => apiRequest<{ overview: AdminOverview }>('GET', '/api/admin/overview'),
+    stores: () => apiRequest<{ stores: AdminStoreRow[] }>('GET', '/api/admin/stores'),
+    toggleStoreAi: (id: string, aiEnabled: boolean) =>
+      apiRequest<{ store: { id: string; ai_enabled: boolean } }>(
+        'PATCH',
+        `/api/admin/stores/${encodeURIComponent(id)}/ai`,
+        { aiEnabled },
+      ),
+    deleteStore: (id: string) =>
+      apiRequest<{ ok: boolean }>('DELETE', `/api/admin/stores/${encodeURIComponent(id)}`),
+    users: () => apiRequest<{ users: AdminUserRow[] }>('GET', '/api/admin/users'),
+    setUserStatus: (id: string, active: boolean) =>
+      apiRequest<{ user: { id: string; active: boolean } }>(
+        'PATCH',
+        `/api/admin/users/${encodeURIComponent(id)}/status`,
+        { active },
+      ),
+    orders: () => apiRequest<{ orders: AdminOrderRow[] }>('GET', '/api/admin/orders'),
+  },
 };
 
 export function formatBrl(value: number | string): string {

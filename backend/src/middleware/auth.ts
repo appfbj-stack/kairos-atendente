@@ -20,3 +20,11 @@ export async function requireAuth(req: FastifyRequest, reply: FastifyReply): Pro
     reply.code(401).send({ error: 'invalid_token', message: 'Sessão expirada ou inválida.' });
   }
 }
+
+export async function requireSuperAdmin(req: FastifyRequest, reply: FastifyReply): Promise<void> {
+  await requireAuth(req, reply);
+  if (reply.sent) return;
+  if (req.auth?.role !== 'superadmin') {
+    reply.code(403).send({ error: 'forbidden', message: 'Acesso restrito ao Super Admin.' });
+  }
+}

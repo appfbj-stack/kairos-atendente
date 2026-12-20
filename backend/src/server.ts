@@ -5,6 +5,7 @@ import rateLimit from '@fastify/rate-limit';
 import { config } from './config.js';
 import { checkDbHealth, pool } from './db/pool.js';
 import { startReservationExpiryCron } from './jobs/reservationExpiryCron.js';
+import { adminRoutes } from './routes/admin.js';
 import { authRoutes } from './routes/auth.js';
 import { orderRoutes } from './routes/orders.js';
 import { productRoutes } from './routes/products.js';
@@ -31,6 +32,7 @@ export async function buildServer() {
   });
 
   await app.register(authRoutes);
+  await app.register(adminRoutes);
   await app.register(storeRoutes);
   await app.register(productRoutes);
   await app.register(orderRoutes);
