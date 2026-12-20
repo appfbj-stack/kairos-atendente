@@ -4,7 +4,7 @@
   "description": "Mini-Loja PWA & Agente de Vendas no WhatsApp",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0f172a",
+  "background_color": "#071327",
   "theme_color": "#0d9488",
   "lang": "pt-BR",
   "icons": [
@@ -23,11 +23,6 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
-    },
-    {
-      "src": "/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml"
     }
   ]
 }

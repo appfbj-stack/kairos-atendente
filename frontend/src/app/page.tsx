@@ -217,7 +217,11 @@ export default function HomePage() {
       <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur">
         <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
           <a href="#" className="flex items-center gap-2.5">
-            <img src="/icon.svg" alt="Kairós" className="w-9 h-9 rounded-xl shadow-sm" />
+            <img
+              src="/mascot-avatar.png"
+              alt="Kairós Atendente"
+              className="w-10 h-10 rounded-xl shadow-sm object-cover ring-1 ring-emerald-500/30"
+            />
             <div>
               <p className="font-extrabold text-sm sm:text-base leading-tight">
                 Kairós <span className="text-teal-600 dark:text-teal-400">Atendente</span>
@@ -466,6 +470,51 @@ export default function HomePage() {
                 {!loading && <ArrowRight className="w-4 h-4" />}
               </button>
             </form>
+          </div>
+        </section>
+
+        {/* MASCOT SHOWCASE */}
+        <section className="max-w-6xl mx-auto px-4 pb-12">
+          <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-gradient-to-br from-[#071327] via-[#091c34] to-[#061224] text-white overflow-hidden shadow-2xl grid grid-cols-1 md:grid-cols-12 items-center">
+            <div className="md:col-span-5 p-6 sm:p-8 flex items-center justify-center">
+              <img
+                src="/mascot-banner.jpg"
+                alt="Kairós — Seu assistente inteligente no WhatsApp"
+                className="w-full max-w-md rounded-2xl shadow-2xl ring-1 ring-emerald-400/30 object-contain"
+              />
+            </div>
+            <div className="md:col-span-7 p-6 sm:p-10 md:pl-4 space-y-5">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-xs font-bold">
+                <Bot className="w-3.5 h-3.5" />
+                <span>Conheça o Assistente Kairós</span>
+              </span>
+              <h2 className="text-2xl sm:text-3xl font-black tracking-tight leading-tight">
+                Simples, poderoso e pronto para atender seus clientes{' '}
+                <span className="text-lime-400">dia e noite</span>.
+              </h2>
+              <p className="text-sm text-slate-300 leading-relaxed max-w-lg">
+                Ele dá o primeiro atendimento automático, responde áudios e fotos, mostra seu catálogo com preços reais, reserva o estoque por 15 minutos e chama você sempre que um cliente pedir atendimento humano.
+              </p>
+              <div className="flex flex-wrap gap-3">
+                <a
+                  href="#planos"
+                  className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-lime-400 hover:bg-lime-300 text-slate-950 font-extrabold text-xs sm:text-sm shadow-lg transition"
+                >
+                  <span>Ativar na Minha Empresa</span>
+                  <ArrowRight className="w-4 h-4" />
+                </a>
+                <a
+                  href={generalDoubtUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => trackPixelEvent('Contact', { content_name: 'WhatsApp Mascot Showcase' })}
+                  className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white font-bold text-xs sm:text-sm transition"
+                >
+                  <MessageCircle className="w-4 h-4 text-emerald-400" />
+                  <span>Testar Agora no WhatsApp</span>
+                </a>
+              </div>
+            </div>
           </div>
         </section>
 

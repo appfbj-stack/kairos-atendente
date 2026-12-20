@@ -10,11 +10,11 @@ export const metadata: Metadata = {
   manifest: '/manifest.json',
   icons: {
     icon: [
-      { url: '/icon.svg', type: 'image/svg+xml' },
+      { url: '/favicon-32x32.png', sizes: '32x32', type: 'image/png' },
       { url: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
     ],
     apple: '/apple-touch-icon.png',
-    shortcut: '/icon.svg',
+    shortcut: '/favicon-32x32.png',
   },
   openGraph: {
     title: 'Kairós Atendente · Vendedor Digital & Mini-Loja no WhatsApp',
@@ -26,19 +26,19 @@ export const metadata: Metadata = {
     type: 'website',
     images: [
       {
-        url: '/pwa-512x512.png',
-        width: 512,
-        height: 512,
-        alt: 'Kairós Atendente',
+        url: '/mascot-banner.jpg',
+        width: 1024,
+        height: 935,
+        alt: 'Kairós Atendente · Seu assistente inteligente no WhatsApp',
       },
     ],
   },
   twitter: {
-    card: 'summary',
+    card: 'summary_large_image',
     title: 'Kairós Atendente · Vendedor Digital & Mini-Loja no WhatsApp',
     description:
       'IA de atendimento e vendas no WhatsApp (14 nichos), reserva em 15 min, Pix dinâmico e Mini-Loja PWA.',
-    images: ['/pwa-512x512.png'],
+    images: ['/mascot-banner.jpg'],
   },
 };
 

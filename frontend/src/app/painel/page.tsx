@@ -782,11 +782,23 @@ export default function PainelPage() {
       <header className="sticky top-0 z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200 dark:border-slate-800">
         <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div
-              className="w-9 h-9 rounded-xl text-white flex items-center justify-center shrink-0 font-black"
-              style={{ backgroundColor: store?.primary_color || '#0d9488' }}
-            >
-              {(store?.name || 'K').slice(0, 1).toUpperCase()}
+            <div className="w-9 h-9 rounded-xl overflow-hidden shrink-0 ring-1 ring-emerald-500/30 bg-[#071327]">
+              {store?.logo_url && !brokenImgUrls[store.logo_url] ? (
+                <img
+                  src={store.logo_url}
+                  alt={store.name || 'Loja'}
+                  className="w-full h-full object-cover"
+                  onError={() =>
+                    setBrokenImgUrls((prev) => ({ ...prev, [store.logo_url!]: true }))
+                  }
+                />
+              ) : (
+                <img
+                  src="/mascot-avatar.png"
+                  alt="Kairós Atendente"
+                  className="w-full h-full object-cover"
+                />
+              )}
             </div>
             <div className="min-w-0">
               <p className="font-extrabold text-sm truncate">{store?.name || 'Minha Loja'}</p>
