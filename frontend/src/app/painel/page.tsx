@@ -74,7 +74,8 @@ export default function PainelPage() {
     instagramUrl: '',
     ownerPhone: '',
     aiEnabled: true,
-    whatsappProvider: 'waha' as 'waha' | 'evolution',
+    whatsappProvider: 'orkesio' as 'orkesio' | 'evolution' | 'waha',
+    whatsappToken: '',
     pixProvider: 'mock' as 'mock' | 'mercadopago' | 'asaas',
     pixApiKey: '',
     feeType: 'fixed' as 'fixed' | 'neighborhood',
@@ -131,7 +132,8 @@ export default function PainelPage() {
       instagramUrl: s.instagram_url || '',
       ownerPhone: s.owner_phone || '',
       aiEnabled: Boolean(s.ai_enabled),
-      whatsappProvider: s.whatsapp_provider || 'waha',
+      whatsappProvider: s.whatsapp_provider || 'orkesio',
+      whatsappToken: '',
       pixProvider: s.pix_provider || 'mock',
       pixApiKey: '',
       feeType: df.type === 'neighborhood' ? 'neighborhood' : 'fixed',
@@ -242,6 +244,9 @@ export default function PainelPage() {
         pixProvider: storeForm.pixProvider,
         deliveryFee,
       };
+      if (storeForm.whatsappToken.trim()) {
+        payload.whatsappToken = storeForm.whatsappToken.trim();
+      }
       if (storeForm.pixApiKey.trim()) {
         payload.pixApiKey = storeForm.pixApiKey.trim();
       }
@@ -653,15 +658,30 @@ export default function PainelPage() {
                   onChange={(e) =>
                     setStoreForm((f) => ({
                       ...f,
-                      whatsappProvider: e.target.value as 'waha' | 'evolution',
+                      whatsappProvider: e.target.value as 'orkesio' | 'evolution' | 'waha',
                     }))
                   }
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
                 >
-                  <option value="evolution">Evolution API (Recomendado — Multi-lojas)</option>
+                  <option value="orkesio">Orkesio / UAZAPI (Recomendado — Ultra Estável)</option>
+                  <option value="evolution">Evolution API (Multi-lojas VPS)</option>
                   <option value="waha">WAHA</option>
                 </select>
               </div>
+              {storeForm.whatsappProvider === 'orkesio' && (
+                <div className="sm:col-span-3">
+                  <label className="block text-xs font-bold mb-1">
+                    Token Orkesio / UAZAPI {store?.whatsapp_token_configured ? '✅ (Próprio configurado)' : '(Opcional)'}
+                  </label>
+                  <input
+                    type="password"
+                    value={storeForm.whatsappToken}
+                    onChange={(e) => setStoreForm((f) => ({ ...f, whatsappToken: e.target.value }))}
+                    placeholder="Usando token padrão do servidor (ou cole um token próprio)"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                  />
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-bold mb-1">Provedor Pix Dinâmico</label>
                 <select
@@ -735,9 +755,10 @@ export default function PainelPage() {
               </div>
             )}
 
-            {!qrData?.qrBase64 && qrData?.qrText && (
-              <div className="p-3 bg-slate-100 dark:bg-slate-800 rounded-xl text-xs font-mono break-all">
-                {qrData.qrText}
+            {qrData?.qrText && (
+              <div className="p-3 bg-slate-100 dark:bg-slate-800 rounded-xl space-y-1">
+                <p className="text-[11px] font-bold text-slate-500 uppercase">Código de pareamento</p>
+                <p className="text-sm font-mono font-bold break-all tracking-wider">{qrData.qrText}</p>
               </div>
             )}
 

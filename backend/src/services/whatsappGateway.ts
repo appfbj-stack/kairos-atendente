@@ -1,7 +1,7 @@
 import { config } from '../config.js';
 import { sanitizePhone } from '../utils/crypto.js';
 
-export type WhatsAppProvider = 'waha' | 'evolution';
+export type WhatsAppProvider = 'orkesio' | 'evolution' | 'waha';
 
 export interface IncomingWhatsAppMessage {
   provider: WhatsAppProvider;
@@ -34,12 +34,126 @@ function normalizePhoneFromJid(jid: string | undefined | null): string {
 }
 
 /**
- * Faz o parse unificado de webhooks vindos do WAHA ou da Evolution API.
+ * Faz o parse unificado de webhooks vindos da Orkesio/UAZAPI, WAHA ou Evolution API.
  * Ignora mensagens enviadas pela própria loja (fromMe), grupos (@g.us) e status.
  */
-export function parseIncomingWebhook(body: unknown): IncomingWhatsAppMessage | null {
+export function parseIncomingWebhook(
+  body: unknown,
+  fallbackInstance?: string,
+): IncomingWhatsAppMessage | null {
   if (!body || typeof body !== 'object') return null;
   const payload = body as Record<string, any>;
+
+  // ---- Formato Orkesio v3 (type: "message.received") ----
+  if (
+    payload.type === 'message.received' &&
+    payload.data &&
+    typeof payload.data === 'object' &&
+    payload.data.message &&
+    typeof payload.data.message === 'object'
+  ) {
+    const m = payload.data.message as Record<string, any>;
+    const chat = (payload.data.chat ?? {}) as Record<string, any>;
+    if (m.direction && m.direction !== 'in') return null;
+    if (chat.is_group === true) return null;
+
+    const fromJid = String(m.author?.phone ?? m.author?.id ?? chat.id ?? '');
+    if (!fromJid || fromJid.includes('@g.us') || fromJid === 'status@broadcast') return null;
+
+    const fromPhone = normalizePhoneFromJid(fromJid);
+    if (!fromPhone) return null;
+
+    const msgType = String(m.type ?? '').toLowerCase();
+    const text =
+      (typeof m.text === 'string' && m.text.trim()) ||
+      (typeof m.caption === 'string' && m.caption.trim()) ||
+      null;
+    const mediaUrl =
+      typeof m.media_url === 'string'
+        ? m.media_url
+        : typeof m.media?.url === 'string'
+          ? m.media.url
+          : null;
+    const imageUrl = msgType === 'image' ? mediaUrl : null;
+    const audioUrl = msgType === 'audio' || msgType === 'ptt' ? mediaUrl : null;
+    if (!text && !imageUrl && !audioUrl) return null;
+
+    const instance =
+      (fallbackInstance && fallbackInstance.trim()) ||
+      String(payload.inbox?.name ?? payload.inbox?.id ?? 'default');
+
+    return {
+      provider: 'orkesio',
+      instance,
+      fromPhone,
+      pushName:
+        typeof m.author?.name === 'string'
+          ? m.author.name
+          : typeof chat.name === 'string'
+            ? chat.name
+            : null,
+      text,
+      imageUrl,
+      audioUrl,
+      messageId: typeof m.id === 'string' ? m.id : null,
+    };
+  }
+
+  // ---- Formato UAZAPI v2 legado (EventType: "messages") ----
+  if (
+    String(payload.EventType ?? payload.event ?? '').toLowerCase() === 'messages' &&
+    payload.message &&
+    typeof payload.message === 'object'
+  ) {
+    const m = payload.message as Record<string, any>;
+    const chat = (payload.chat ?? {}) as Record<string, any>;
+    if (m.fromMe === true || m.wasSentByApi === true || m.isGroup === true || chat.wa_isGroup === true) {
+      return null;
+    }
+
+    const fromJid = String(m.sender ?? m.chatid ?? chat.wa_chatid ?? '');
+    if (!fromJid || fromJid.includes('@g.us') || fromJid === 'status@broadcast') return null;
+
+    const fromPhone = normalizePhoneFromJid(fromJid);
+    if (!fromPhone) return null;
+
+    const text =
+      (typeof m.text === 'string' && m.text.trim()) ||
+      (typeof m.content === 'string' && m.content.trim()) ||
+      null;
+    const msgType = String(m.messageType ?? m.type ?? '').toLowerCase();
+    const mediaUrl =
+      typeof m.fileURL === 'string'
+        ? m.fileURL
+        : typeof m.mediaUrl === 'string'
+          ? m.mediaUrl
+          : typeof m.content?.URL === 'string'
+            ? m.content.URL
+            : null;
+    const imageUrl = msgType.includes('image') ? mediaUrl : null;
+    const audioUrl = msgType.includes('audio') || msgType.includes('ptt') ? mediaUrl : null;
+    if (!text && !imageUrl && !audioUrl) return null;
+
+    const instance =
+      (fallbackInstance && fallbackInstance.trim()) ||
+      String(payload.instanceName ?? payload.instance ?? 'default');
+
+    return {
+      provider: 'orkesio',
+      instance,
+      fromPhone,
+      pushName:
+        typeof m.senderName === 'string'
+          ? m.senderName
+          : typeof chat.name === 'string'
+            ? chat.name
+            : null,
+      text,
+      imageUrl,
+      audioUrl,
+      messageId: typeof m.messageid === 'string' ? m.messageid : typeof m.id === 'string' ? m.id : null,
+    };
+  }
 
   // ---- Formato WAHA (event: "message" | "message.any") ----
   if (typeof payload.event === 'string' && payload.payload && typeof payload.payload === 'object') {
@@ -53,7 +167,7 @@ export function parseIncomingWebhook(body: unknown): IncomingWhatsAppMessage | n
     const fromPhone = normalizePhoneFromJid(fromJid);
     if (!fromPhone) return null;
 
-    const instance = String(payload.session ?? 'default');
+    const instance = String(payload.session ?? fallbackInstance ?? 'default');
     const text = typeof p.body === 'string' && p.body.trim() ? p.body.trim() : null;
     const mediaUrl = typeof p.media?.url === 'string' ? p.media.url : null;
     const mimetype = String(p.media?.mimetype ?? '');
@@ -93,7 +207,7 @@ export function parseIncomingWebhook(body: unknown): IncomingWhatsAppMessage | n
     const fromPhone = normalizePhoneFromJid(remoteJid);
     if (!fromPhone) return null;
 
-    const instance = String(payload.instance ?? 'default');
+    const instance = String(payload.instance ?? fallbackInstance ?? 'default');
     const msg = (d.message ?? {}) as Record<string, any>;
 
     const text =
@@ -133,6 +247,18 @@ export function parseIncomingWebhook(body: unknown): IncomingWhatsAppMessage | n
   return null;
 }
 
+function orkesioHeaders(token: string): Record<string, string> {
+  return {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    token,
+  };
+}
+
+function resolveOrkesioToken(instanceToken?: string | null): string {
+  return (instanceToken ?? '').trim() || config.orkesioInstanceToken.trim();
+}
+
 function wahaHeaders(): Record<string, string> {
   const h: Record<string, string> = { 'Content-Type': 'application/json' };
   if (config.wahaApiKey) h['X-Api-Key'] = config.wahaApiKey;
@@ -157,11 +283,169 @@ function normalizeQrBase64(val: unknown): string | null {
   return `data:image/png;base64,${trimmed}`;
 }
 
+function parseOrkesioStatus(json: Record<string, any>): {
+  connected: boolean;
+  status: string;
+  qrBase64: string | null;
+  qrText: string | null;
+  phone: string | null;
+} {
+  const connected = Boolean(
+    json.status?.connected === true || json.instance?.status === 'connected',
+  );
+  const status = String(
+    json.instance?.status ?? (connected ? 'connected' : 'disconnected'),
+  );
+  const qrBase64 = normalizeQrBase64(json.instance?.qrcode ?? json.qrcode ?? json.base64);
+  const rawPair = json.instance?.paircode ?? json.paircode;
+  const qrText = typeof rawPair === 'string' && rawPair.trim() ? rawPair.trim() : null;
+  const rawPhone = String(json.status?.jid ?? json.instance?.owner ?? '');
+  const phone = normalizePhoneFromJid(rawPhone) || null;
+  return { connected, status, qrBase64, qrText, phone };
+}
+
 export async function ensureSessionAndGetQr(
   provider: WhatsAppProvider,
   instanceName: string,
   webhookUrl: string,
+  instanceToken?: string | null,
 ): Promise<QrResult> {
+  if (provider === 'orkesio') {
+    const token = resolveOrkesioToken(instanceToken);
+    if (!token) {
+      return {
+        connected: false,
+        status: 'ERROR',
+        qrBase64: null,
+        qrText: null,
+        error: 'Token Orkesio/UAZAPI não configurado.',
+      };
+    }
+
+    const configureWebhook = async () => {
+      if (!webhookUrl) return;
+      await fetch(`${config.orkesioApiUrl}/webhook`, {
+        method: 'POST',
+        headers: orkesioHeaders(token),
+        body: JSON.stringify({
+          enabled: true,
+          url: webhookUrl,
+          events: ['messages', 'connection'],
+          excludeMessages: ['wasSentByApi', 'isGroupYes'],
+          addUrlEvents: false,
+          addUrlTypesMessages: false,
+        }),
+        signal: AbortSignal.timeout(6000),
+      }).catch(() => null);
+    };
+
+    const statusRes = await fetch(`${config.orkesioApiUrl}/instance/status`, {
+      headers: orkesioHeaders(token),
+      signal: AbortSignal.timeout(8000),
+    }).catch(() => null);
+
+    if (!statusRes) {
+      return {
+        connected: false,
+        status: 'ERROR',
+        qrBase64: null,
+        qrText: null,
+        error: 'Servidor Orkesio/UAZAPI inacessível no momento.',
+      };
+    }
+
+    if (statusRes.status === 401 || statusRes.status === 403) {
+      return {
+        connected: false,
+        status: 'ERROR',
+        qrBase64: null,
+        qrText: null,
+        error: 'Token Orkesio/UAZAPI inválido ou expirado.',
+      };
+    }
+
+    if (statusRes.ok) {
+      const statusJson = (await statusRes.json().catch(() => ({}))) as Record<string, any>;
+      const parsed = parseOrkesioStatus(statusJson);
+      await configureWebhook();
+      if (parsed.connected) {
+        return {
+          connected: true,
+          status: 'connected',
+          qrBase64: null,
+          qrText: null,
+          error: null,
+        };
+      }
+      if (parsed.qrBase64 || parsed.qrText) {
+        return {
+          connected: false,
+          status: 'SCAN_QR_CODE',
+          qrBase64: parsed.qrBase64,
+          qrText: parsed.qrText,
+          error: null,
+        };
+      }
+    } else {
+      await configureWebhook();
+    }
+
+    const connectRes = await fetch(`${config.orkesioApiUrl}/instance/connect`, {
+      method: 'POST',
+      headers: orkesioHeaders(token),
+      body: JSON.stringify({}),
+      signal: AbortSignal.timeout(10000),
+    }).catch(() => null);
+
+    if (connectRes && connectRes.ok) {
+      const json = (await connectRes.json().catch(() => ({}))) as Record<string, any>;
+      const parsed = parseOrkesioStatus(json);
+      if (parsed.connected) {
+        return { connected: true, status: 'connected', qrBase64: null, qrText: null, error: null };
+      }
+      if (parsed.qrBase64 || parsed.qrText) {
+        return {
+          connected: false,
+          status: 'SCAN_QR_CODE',
+          qrBase64: parsed.qrBase64,
+          qrText: parsed.qrText,
+          error: null,
+        };
+      }
+    }
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) await sleep(1500);
+      const pollRes = await fetch(`${config.orkesioApiUrl}/instance/status`, {
+        headers: orkesioHeaders(token),
+        signal: AbortSignal.timeout(8000),
+      }).catch(() => null);
+      if (!pollRes || !pollRes.ok) continue;
+      const pollJson = (await pollRes.json().catch(() => ({}))) as Record<string, any>;
+      const parsed = parseOrkesioStatus(pollJson);
+      if (parsed.connected) {
+        return { connected: true, status: 'connected', qrBase64: null, qrText: null, error: null };
+      }
+      if (parsed.qrBase64 || parsed.qrText) {
+        return {
+          connected: false,
+          status: 'SCAN_QR_CODE',
+          qrBase64: parsed.qrBase64,
+          qrText: parsed.qrText,
+          error: null,
+        };
+      }
+    }
+
+    return {
+      connected: false,
+      status: 'STARTING',
+      qrBase64: null,
+      qrText: null,
+      error: 'Orkesio iniciando geração do QR Code. Clique em Gerar QR Code novamente em 5 segundos.',
+    };
+  }
+
   if (provider === 'waha') {
     const startUrl = `${config.wahaApiUrl}/api/sessions/start`;
     const body = {
@@ -362,7 +646,29 @@ export async function ensureSessionAndGetQr(
 export async function getConnectionStatus(
   provider: WhatsAppProvider,
   instanceName: string,
+  instanceToken?: string | null,
 ): Promise<ConnectionStatusResult> {
+  if (provider === 'orkesio') {
+    const token = resolveOrkesioToken(instanceToken);
+    if (!token) {
+      return { connected: false, status: 'TOKEN_MISSING', phone: null };
+    }
+    const res = await fetch(`${config.orkesioApiUrl}/instance/status`, {
+      headers: orkesioHeaders(token),
+      signal: AbortSignal.timeout(6000),
+    }).catch(() => null);
+    if (!res || !res.ok) {
+      return { connected: false, status: 'DISCONNECTED', phone: null };
+    }
+    const json = (await res.json().catch(() => ({}))) as Record<string, any>;
+    const parsed = parseOrkesioStatus(json);
+    return {
+      connected: parsed.connected,
+      status: parsed.status,
+      phone: parsed.phone,
+    };
+  }
+
   if (provider === 'waha') {
     const res = await fetch(
       `${config.wahaApiUrl}/api/sessions/${encodeURIComponent(instanceName)}`,
@@ -398,9 +704,25 @@ export async function sendText(
   instanceName: string,
   phone: string,
   text: string,
+  instanceToken?: string | null,
 ): Promise<boolean> {
   const cleanPhone = sanitizePhone(phone);
   if (!cleanPhone || !text.trim()) return false;
+
+  if (provider === 'orkesio') {
+    const token = resolveOrkesioToken(instanceToken);
+    if (!token) return false;
+    const res = await fetch(`${config.orkesioApiUrl}/send/text`, {
+      method: 'POST',
+      headers: orkesioHeaders(token),
+      body: JSON.stringify({
+        number: cleanPhone,
+        text,
+      }),
+      signal: AbortSignal.timeout(8000),
+    }).catch(() => null);
+    return Boolean(res && res.ok);
+  }
 
   if (provider === 'waha') {
     const res = await fetch(`${config.wahaApiUrl}/api/sendText`, {

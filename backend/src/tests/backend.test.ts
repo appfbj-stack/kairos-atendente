@@ -77,6 +77,72 @@ test('parseIncomingWebhook aceita imagem Evolution API', () => {
   assert.equal(valid.text, 'Tem esse?');
 });
 
+test('parseIncomingWebhook aceita UAZAPI v2 legado (EventType: messages)', () => {
+  const valid = parseIncomingWebhook(
+    {
+      EventType: 'messages',
+      instanceName: 'kairos_inst',
+      message: {
+        messageid: 'uaz-1',
+        chatid: '5515977773333@c.us',
+        sender: '5515977773333@c.us',
+        senderName: 'Carlos',
+        fromMe: false,
+        wasSentByApi: false,
+        isGroup: false,
+        messageType: 'text',
+        text: 'Quero criar um app de oficina',
+      },
+    },
+    'kairos_demo',
+  );
+  assert.ok(valid);
+  assert.equal(valid.provider, 'orkesio');
+  assert.equal(valid.instance, 'kairos_demo');
+  assert.equal(valid.fromPhone, '5515977773333');
+  assert.equal(valid.text, 'Quero criar um app de oficina');
+
+  const selfSent = parseIncomingWebhook({
+    EventType: 'messages',
+    message: { fromMe: false, wasSentByApi: true, sender: '5515977773333@c.us', text: 'eco' },
+  });
+  assert.equal(selfSent, null);
+});
+
+test('parseIncomingWebhook aceita Orkesio v3 (type: message.received)', () => {
+  const valid = parseIncomingWebhook(
+    {
+      type: 'message.received',
+      inbox: { id: 'inbox_1', name: 'ElOpVG' },
+      data: {
+        message: {
+          id: 'ork-1',
+          type: 'text',
+          direction: 'in',
+          text: 'Bom dia!',
+          author: { phone: '5515966664444', name: 'Lucas' },
+        },
+        chat: { id: '5515966664444@c.us', is_group: false },
+      },
+    },
+    'kairos_demo',
+  );
+  assert.ok(valid);
+  assert.equal(valid.provider, 'orkesio');
+  assert.equal(valid.instance, 'kairos_demo');
+  assert.equal(valid.fromPhone, '5515966664444');
+  assert.equal(valid.text, 'Bom dia!');
+
+  const groupMsg = parseIncomingWebhook({
+    type: 'message.received',
+    data: {
+      message: { type: 'text', direction: 'in', text: 'oi grupo', author: { phone: '5515966664444' } },
+      chat: { id: '120363000@g.us', is_group: true },
+    },
+  });
+  assert.equal(groupMsg, null);
+});
+
 test('calculateDeliveryFee trata retirada, taxa fixa e bairro', () => {
   assert.equal(calculateDeliveryFee({ type: 'fixed', amount: 12 }, 'retirada'), 0);
   assert.equal(calculateDeliveryFee({ type: 'fixed', amount: 12 }, 'entrega'), 12);

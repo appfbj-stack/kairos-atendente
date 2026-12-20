@@ -30,7 +30,8 @@ export interface Store {
   delivery_fee: DeliveryFeeConfig;
   pix_provider: 'mock' | 'mercadopago' | 'asaas';
   pix_key_configured?: boolean;
-  whatsapp_provider: 'waha' | 'evolution';
+  whatsapp_provider: 'orkesio' | 'evolution' | 'waha';
+  whatsapp_token_configured?: boolean;
   evolution_instance: string | null;
   ai_enabled: boolean;
   owner_phone: string;
@@ -236,7 +237,7 @@ export const api = {
       apiRequest<{ store: Store }>('PUT', '/api/store', payload),
     generateQr: () =>
       apiRequest<{
-        provider: 'waha' | 'evolution';
+        provider: 'orkesio' | 'evolution' | 'waha';
         instance: string;
         connected: boolean;
         status: string;
@@ -246,7 +247,7 @@ export const api = {
       }>('POST', '/api/store/whatsapp/qr'),
     whatsappStatus: () =>
       apiRequest<{
-        provider: 'waha' | 'evolution';
+        provider: 'orkesio' | 'evolution' | 'waha';
         instance: string;
         connected: boolean;
         status: string;

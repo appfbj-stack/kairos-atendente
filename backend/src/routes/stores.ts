@@ -8,7 +8,7 @@ import {
   getConnectionStatus,
   type WhatsAppProvider,
 } from '../services/whatsappGateway.js';
-import { encryptSecret, sanitizePhone } from '../utils/crypto.js';
+import { decryptSecret, encryptSecret, sanitizePhone } from '../utils/crypto.js';
 
 const updateStoreSchema = z.object({
   name: z.string().min(2).max(140).optional(),
@@ -28,7 +28,8 @@ const updateStoreSchema = z.object({
     .optional(),
   pixProvider: z.enum(['mock', 'mercadopago', 'asaas']).optional(),
   pixApiKey: z.string().max(500).optional(),
-  whatsappProvider: z.enum(['waha', 'evolution']).optional(),
+  whatsappProvider: z.enum(['orkesio', 'evolution', 'waha']).optional(),
+  whatsappToken: z.string().max(300).optional(),
   aiEnabled: z.boolean().optional(),
   ownerPhone: z.string().min(10).max(25).optional(),
 });
@@ -48,7 +49,8 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
       `SELECT id, slug, name, niche, logo_url, primary_color, address, business_hours,
               instagram_url, delivery_fee, pix_provider,
               (pix_api_key_enc IS NOT NULL) AS pix_key_configured,
-              whatsapp_provider, evolution_instance, ai_enabled, owner_phone, created_at, updated_at
+              whatsapp_provider, (whatsapp_token_enc IS NOT NULL) AS whatsapp_token_configured,
+              evolution_instance, ai_enabled, owner_phone, created_at, updated_at
        FROM stores
        WHERE id = $1
        LIMIT 1`,
@@ -87,6 +89,9 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
     if (d.pixProvider !== undefined) add('pix_provider', d.pixProvider);
     if (d.pixApiKey && d.pixApiKey.trim()) add('pix_api_key_enc', encryptSecret(d.pixApiKey.trim()));
     if (d.whatsappProvider !== undefined) add('whatsapp_provider', d.whatsappProvider);
+    if (d.whatsappToken && d.whatsappToken.trim()) {
+      add('whatsapp_token_enc', encryptSecret(d.whatsappToken.trim()));
+    }
     if (d.aiEnabled !== undefined) add('ai_enabled', d.aiEnabled);
     if (d.ownerPhone !== undefined) add('owner_phone', sanitizePhone(d.ownerPhone));
 
@@ -102,17 +107,18 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
        RETURNING id, slug, name, niche, logo_url, primary_color, address, business_hours,
                  instagram_url, delivery_fee, pix_provider,
                  (pix_api_key_enc IS NOT NULL) AS pix_key_configured,
-                 whatsapp_provider, evolution_instance, ai_enabled, owner_phone, updated_at`,
+                 whatsapp_provider, (whatsapp_token_enc IS NOT NULL) AS whatsapp_token_configured,
+                 evolution_instance, ai_enabled, owner_phone, updated_at`,
       values,
     );
 
     return reply.send({ store: res.rows[0] });
   });
 
-  /** Gera QR Code para conectar o WhatsApp da loja (WAHA ou Evolution) */
+  /** Gera QR Code para conectar o WhatsApp da loja (Orkesio/UAZAPI, Evolution ou WAHA) */
   app.post('/api/store/whatsapp/qr', { preHandler: requireAuth }, async (req, reply) => {
     const res = await pool.query(
-      `SELECT slug, evolution_instance, whatsapp_provider FROM stores WHERE id = $1 LIMIT 1`,
+      `SELECT slug, evolution_instance, whatsapp_provider, whatsapp_token_enc FROM stores WHERE id = $1 LIMIT 1`,
       [req.auth!.storeId],
     );
     if (!res.rows.length) {
@@ -122,22 +128,27 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
     const row = res.rows[0];
     const provider = (row.whatsapp_provider || config.whatsappProvider) as WhatsAppProvider;
     const instanceName = row.evolution_instance || `loja_${String(row.slug).replace(/-/g, '_')}`;
+    const instanceToken = decryptSecret(row.whatsapp_token_enc as string | null);
     const webhookBase =
       provider === 'evolution' && config.evolutionApiUrl.includes('evolution:')
         ? `http://backend:${config.port}`
         : config.publicAppUrl;
-    const webhookUrl = config.webhookSecret
-      ? `${webhookBase}/api/webhooks/whatsapp?secret=${encodeURIComponent(config.webhookSecret)}`
+    const queryParams = new URLSearchParams();
+    if (config.webhookSecret) queryParams.set('secret', config.webhookSecret);
+    if (provider === 'orkesio') queryParams.set('instance', instanceName);
+    const qs = queryParams.toString();
+    const webhookUrl = qs
+      ? `${webhookBase}/api/webhooks/whatsapp?${qs}`
       : `${webhookBase}/api/webhooks/whatsapp`;
 
-    const qr = await ensureSessionAndGetQr(provider, instanceName, webhookUrl);
+    const qr = await ensureSessionAndGetQr(provider, instanceName, webhookUrl, instanceToken);
     return reply.send({ provider, instance: instanceName, ...qr });
   });
 
   /** Consulta o status em tempo real da conexão WhatsApp da loja */
   app.get('/api/store/whatsapp/status', { preHandler: requireAuth }, async (req, reply) => {
     const res = await pool.query(
-      `SELECT slug, evolution_instance, whatsapp_provider FROM stores WHERE id = $1 LIMIT 1`,
+      `SELECT slug, evolution_instance, whatsapp_provider, whatsapp_token_enc FROM stores WHERE id = $1 LIMIT 1`,
       [req.auth!.storeId],
     );
     if (!res.rows.length) {
@@ -146,7 +157,8 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
     const row = res.rows[0];
     const provider = (row.whatsapp_provider || config.whatsappProvider) as WhatsAppProvider;
     const instanceName = row.evolution_instance || `loja_${String(row.slug).replace(/-/g, '_')}`;
-    const status = await getConnectionStatus(provider, instanceName);
+    const instanceToken = decryptSecret(row.whatsapp_token_enc as string | null);
+    const status = await getConnectionStatus(provider, instanceName, instanceToken);
     return reply.send({ provider, instance: instanceName, ...status });
   });
 }

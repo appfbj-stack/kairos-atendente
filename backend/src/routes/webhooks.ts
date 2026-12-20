@@ -3,6 +3,7 @@ import { config } from '../config.js';
 import { withTransaction } from '../db/pool.js';
 import { enqueueIncomingMessage } from '../services/aiAgent.js';
 import { parsePixWebhook, type PixProviderName } from '../services/pixProvider.js';
+import { decryptSecret } from '../utils/crypto.js';
 import { parseIncomingWebhook, sendText, type WhatsAppProvider } from '../services/whatsappGateway.js';
 
 function readProvidedSecret(req: { headers: Record<string, unknown>; query: unknown }): string {
@@ -23,7 +24,9 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
       }
     }
 
-    const msg = parseIncomingWebhook(req.body);
+    const q = req.query as Record<string, unknown> | undefined;
+    const fallbackInstance = typeof q?.instance === 'string' && q.instance.trim() ? q.instance.trim() : undefined;
+    const msg = parseIncomingWebhook(req.body, fallbackInstance);
     if (msg) {
       enqueueIncomingMessage(msg);
     }
@@ -79,7 +82,7 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
            )
          RETURNING o.id, o.customer_phone, o.customer_name, o.total, o.items,
                    o.delivery_type, o.delivery_address,
-                   s.name AS store_name, s.owner_phone, s.evolution_instance, s.whatsapp_provider`,
+                   s.name AS store_name, s.owner_phone, s.evolution_instance, s.whatsapp_provider, s.whatsapp_token_enc`,
         [normalized.pixPaymentId, normalized.orderId],
       );
 
@@ -127,9 +130,10 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
         `Itens:\n${itemsList}\n` +
         `Entrega: ${ord.delivery_type === 'entrega' ? `Entrega (${ord.delivery_address ?? '-'})` : 'Retirada na loja'}`;
 
+      const instanceToken = decryptSecret(ord.whatsapp_token_enc as string | null);
       void Promise.all([
-        sendText(wp, instance, String(ord.customer_phone), customerMsg),
-        sendText(wp, instance, String(ord.owner_phone), ownerMsg),
+        sendText(wp, instance, String(ord.customer_phone), customerMsg, instanceToken),
+        sendText(wp, instance, String(ord.owner_phone), ownerMsg, instanceToken),
       ]);
     }
 

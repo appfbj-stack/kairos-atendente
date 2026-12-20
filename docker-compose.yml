@@ -52,8 +52,10 @@ services:
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?Defina OPENROUTER_API_KEY no .env}
       OPENROUTER_MODEL: ${OPENROUTER_MODEL:-google/gemini-2.5-flash-lite}
       OPENROUTER_FALLBACK_MODEL: ${OPENROUTER_FALLBACK_MODEL:-google/gemini-2.0-flash-001}
-      # WhatsApp Gateway (evolution | waha)
-      WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-evolution}
+      # WhatsApp Gateway (orkesio | evolution | waha)
+      WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-orkesio}
+      ORKESIO_API_URL: ${ORKESIO_API_URL:-https://httpskairoscom.uazapi.com}
+      ORKESIO_INSTANCE_TOKEN: ${ORKESIO_INSTANCE_TOKEN:-}
       WAHA_API_URL: ${WAHA_API_URL:-http://host.docker.internal:8083}
       WAHA_API_KEY: ${WAHA_API_KEY:-}
       EVOLUTION_API_URL: ${EVOLUTION_API_URL:-http://evolution:8080}

@@ -283,6 +283,7 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
 
   let finalReply = '';
   const provider = (store.whatsapp_provider || config.whatsappProvider) as WhatsAppProvider;
+  const instanceToken = decryptSecret(store.whatsapp_token_enc as string | null);
 
   for (let round = 0; round < 5; round++) {
     const completion = await callOpenRouter(llmMessages, AI_TOOLS);
@@ -366,6 +367,7 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
             msg.instance,
             String(store.owner_phone),
             `⚠️ *Atendimento Humano Solicitado*\nLoja: ${store.name}\nCliente: ${msg.pushName ?? msg.fromPhone} (${msg.fromPhone})\nMotivo: ${reason}\nA IA foi pausada nessa conversa.`,
+            instanceToken,
           );
           toolOutput = { paused: true, reason };
         } else {
@@ -397,5 +399,5 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
     [JSON.stringify(updatedHistory), conv.id],
   );
 
-  await sendText(provider, msg.instance, msg.fromPhone, finalReply);
+  await sendText(provider, msg.instance, msg.fromPhone, finalReply, instanceToken);
 }

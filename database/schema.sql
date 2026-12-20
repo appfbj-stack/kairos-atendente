@@ -35,13 +35,16 @@ CREATE TABLE IF NOT EXISTS stores (
   delivery_fee        JSONB NOT NULL DEFAULT '{"type":"fixed","amount":10.00}'::jsonb,
   pix_provider        VARCHAR(30) NOT NULL DEFAULT 'mock', -- mercadopago | asaas | mock
   pix_api_key_enc     TEXT,                                -- criptografado AES-256-GCM
-  whatsapp_provider   VARCHAR(20) NOT NULL DEFAULT 'evolution', -- evolution | waha
+  whatsapp_provider   VARCHAR(20) NOT NULL DEFAULT 'orkesio', -- orkesio | evolution | waha
+  whatsapp_token_enc  TEXT,                                   -- token Orkesio/UAZAPI por loja (AES-256-GCM)
   evolution_instance  VARCHAR(120) UNIQUE,                 -- nome da sessão/instância
   ai_enabled          BOOLEAN NOT NULL DEFAULT TRUE,
   owner_phone         VARCHAR(25) NOT NULL,                -- WhatsApp do dono p/ alertas
   created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE stores ADD COLUMN IF NOT EXISTS whatsapp_token_enc TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_stores_slug ON stores(slug);
 CREATE INDEX IF NOT EXISTS idx_stores_instance ON stores(evolution_instance);
