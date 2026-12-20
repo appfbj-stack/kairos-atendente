@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { renderNichePrompt } from '../services/aiAgent.js';
+import { estimateCostUsd, renderNichePrompt } from '../services/aiAgent.js';
 import { createDynamicPix, parsePixWebhook } from '../services/pixProvider.js';
 import { calculateDeliveryFee } from '../services/stockService.js';
 import { normalizePhoneFromJid, parseIncomingWebhook } from '../services/whatsappGateway.js';
@@ -220,4 +220,11 @@ test('createDynamicPix e parsePixWebhook funcionam em modo mock', async () => {
   assert.ok(parsed);
   assert.equal(parsed.status, 'paid');
   assert.equal(parsed.externalId, 'evt-1');
+});
+
+test('estimateCostUsd calcula custo do Gemini Flash-Lite e prioriza valor reportado', () => {
+  const est = estimateCostUsd('google/gemini-2.5-flash-lite', 1000, 500);
+  assert.ok(Math.abs(est - (0.0001 + 0.0002)) < 1e-9);
+  const reported = estimateCostUsd('google/gemini-2.5-flash-lite', 1000, 500, 0.00075);
+  assert.equal(reported, 0.00075);
 });

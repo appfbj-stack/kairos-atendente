@@ -141,6 +141,25 @@ CREATE TABLE IF NOT EXISTS pix_webhook_events (
 );
 
 -- ==============================================================================
+-- 7b. Consumo de Tokens / IA por Loja (base para relatórios e futuros limites)
+-- ==============================================================================
+CREATE TABLE IF NOT EXISTS ai_usage_logs (
+  id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  store_id          UUID NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  conversation_id   UUID REFERENCES conversations(id) ON DELETE SET NULL,
+  customer_phone    VARCHAR(30),
+  model             VARCHAR(120) NOT NULL,
+  prompt_tokens     INTEGER NOT NULL DEFAULT 0,
+  completion_tokens INTEGER NOT NULL DEFAULT 0,
+  total_tokens      INTEGER NOT NULL DEFAULT 0,
+  cost_usd          NUMERIC(12, 6) NOT NULL DEFAULT 0,
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_usage_store_created
+  ON ai_usage_logs(store_id, created_at DESC);
+
+-- ==============================================================================
 -- 8. Seed dos 14 Templates de Nicho (prontos para produção)
 --    Variáveis injetadas em runtime:
 --      {{store_name}}, {{address}}, {{instagram_url}}, {{delivery_fee}},

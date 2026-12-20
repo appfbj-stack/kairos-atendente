@@ -38,6 +38,7 @@ import {
   type Product,
   type ProductVariation,
   type Store,
+  type StoreUsageResponse,
 } from '@/lib/api';
 
 type Tab = 'loja' | 'whatsapp' | 'produtos' | 'pedidos';
@@ -58,6 +59,8 @@ export default function PainelPage() {
   const [niches, setNiches] = useState<NicheTemplate[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [usage, setUsage] = useState<StoreUsageResponse | null>(null);
+  const [loadingUsage, setLoadingUsage] = useState(false);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [toast, setToast] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -146,12 +149,13 @@ export default function PainelPage() {
   const loadAll = useCallback(async () => {
     setError(null);
     try {
-      const [nichesRes, storeRes, prodsRes, ordsRes, convsRes] = await Promise.all([
+      const [nichesRes, storeRes, prodsRes, ordsRes, convsRes, usageRes] = await Promise.all([
         api.niches().catch(() => ({ niches: [] })),
         api.store.get(),
         api.products.list(),
         api.orders.list(),
         api.conversations.list(),
+        api.store.usage().catch(() => null),
       ]);
       setNiches(nichesRes.niches);
       setStore(storeRes.store);
@@ -159,6 +163,7 @@ export default function PainelPage() {
       setProducts(prodsRes.products);
       setOrders(ordsRes.orders);
       setConversations(convsRes.conversations);
+      if (usageRes) setUsage(usageRes);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro ao carregar painel.';
       if (msg.toLowerCase().includes('token') || msg.toLowerCase().includes('sessão')) {
@@ -197,13 +202,30 @@ export default function PainelPage() {
     return () => clearInterval(timer);
   }, [tab, checkWaStatus]);
 
+  const refreshUsage = useCallback(async () => {
+    setLoadingUsage(true);
+    try {
+      const res = await api.store.usage();
+      setUsage(res);
+    } catch {
+      // Silencioso
+    } finally {
+      setLoadingUsage(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (tab !== 'pedidos') return;
     const timer = setInterval(() => {
-      void Promise.all([api.orders.list(), api.conversations.list()])
-        .then(([o, c]) => {
+      void Promise.all([
+        api.orders.list(),
+        api.conversations.list(),
+        api.store.usage().catch(() => null),
+      ])
+        .then(([o, c, u]) => {
           setOrders(o.orders);
           setConversations(c.conversations);
+          if (u) setUsage(u);
         })
         .catch(() => undefined);
     }, 8000);
@@ -377,6 +399,135 @@ export default function PainelPage() {
   }
 
   const activeNiche = niches.find((n) => n.niche === storeForm.niche);
+
+  const usdRate = usage?.usdToBrl || 5.8;
+  const fmtUsd = (v: number) => `US$ ${v.toFixed(v < 0.01 && v > 0 ? 5 : 4)}`;
+  const fmtBrlEst = (usd: number) =>
+    (usd * usdRate).toLocaleString('pt-BR', {
+      style: 'currency',
+      currency: 'BRL',
+      minimumFractionDigits: usd * usdRate < 0.01 && usd > 0 ? 4 : 2,
+      maximumFractionDigits: usd * usdRate < 0.01 && usd > 0 ? 4 : 2,
+    });
+
+  const renderUsagePanel = () => {
+    const today = usage?.today ?? { calls: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, costUsd: 0 };
+    const month = usage?.month ?? { calls: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, costUsd: 0 };
+    const allTime = usage?.allTime ?? { calls: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, costUsd: 0 };
+    const avgTokens = allTime.calls > 0 ? Math.round(allTime.totalTokens / allTime.calls) : 0;
+    const estCost1kUsd = allTime.calls > 0 ? (allTime.costUsd / allTime.calls) * 1000 : 0.00018 * 1000;
+
+    return (
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4 shadow-sm text-left">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Bot className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+            <h3 className="font-extrabold text-sm sm:text-base">Consumo de Tokens &amp; IA</h3>
+            <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 text-[10px] font-bold">
+              Liberado (sem limite)
+            </span>
+            {usage?.activeModel && (
+              <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-mono">
+                {usage.activeModel}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => void refreshUsage()}
+            disabled={loadingUsage}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingUsage ? 'animate-spin' : ''}`} />
+            <span>Atualizar</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-0.5">
+            <p className="text-[11px] font-bold text-slate-500">Hoje</p>
+            <p className="text-lg font-black text-slate-900 dark:text-white">
+              {today.totalTokens.toLocaleString('pt-BR')} <span className="text-[10px] font-semibold text-slate-500">tok</span>
+            </p>
+            <p className="text-[11px] text-teal-700 dark:text-teal-400 font-bold">
+              ~{fmtBrlEst(today.costUsd)} <span className="font-normal text-slate-500">({fmtUsd(today.costUsd)})</span>
+            </p>
+            <p className="text-[10px] text-slate-500">{today.calls} resposta(s)</p>
+          </div>
+
+          <div className="rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-0.5">
+            <p className="text-[11px] font-bold text-slate-500">Últimos 30 dias</p>
+            <p className="text-lg font-black text-slate-900 dark:text-white">
+              {month.totalTokens.toLocaleString('pt-BR')} <span className="text-[10px] font-semibold text-slate-500">tok</span>
+            </p>
+            <p className="text-[11px] text-teal-700 dark:text-teal-400 font-bold">
+              ~{fmtBrlEst(month.costUsd)} <span className="font-normal text-slate-500">({fmtUsd(month.costUsd)})</span>
+            </p>
+            <p className="text-[10px] text-slate-500">{month.calls} resposta(s)</p>
+          </div>
+
+          <div className="rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-0.5">
+            <p className="text-[11px] font-bold text-slate-500">Total acumulado</p>
+            <p className="text-lg font-black text-slate-900 dark:text-white">
+              {allTime.totalTokens.toLocaleString('pt-BR')} <span className="text-[10px] font-semibold text-slate-500">tok</span>
+            </p>
+            <p className="text-[11px] text-teal-700 dark:text-teal-400 font-bold">~{fmtBrlEst(allTime.costUsd)}</p>
+            <p className="text-[10px] text-slate-500">
+              {allTime.promptTokens.toLocaleString('pt-BR')} ent. / {allTime.completionTokens.toLocaleString('pt-BR')} saída
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-0.5">
+            <p className="text-[11px] font-bold text-slate-500">Média / resposta</p>
+            <p className="text-lg font-black text-slate-900 dark:text-white">
+              {avgTokens.toLocaleString('pt-BR')} <span className="text-[10px] font-semibold text-slate-500">tok</span>
+            </p>
+            <p className="text-[11px] text-teal-700 dark:text-teal-400 font-bold">
+              ~{fmtBrlEst(estCost1kUsd)} <span className="font-normal text-slate-500">/ 1.000 msgs</span>
+            </p>
+            <p className="text-[10px] text-slate-500">
+              {allTime.calls > 0 ? 'baseado no uso real' : 'estimativa padrão'}
+            </p>
+          </div>
+        </div>
+
+        {(usage?.recent?.length ?? 0) > 0 ? (
+          <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <p className="text-[11px] font-bold text-slate-500">Últimos atendimentos da IA</p>
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {usage!.recent.slice(0, 5).map((row) => (
+                <div key={row.id} className="py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[11px] text-slate-400 shrink-0">
+                      {new Date(row.created_at).toLocaleString('pt-BR', {
+                        day: '2-digit',
+                        month: '2-digit',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                    <span className="font-mono text-[11px] truncate">{row.customer_phone || '-'}</span>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <span className="text-[11px] text-slate-500">
+                      {row.prompt_tokens}+{row.completion_tokens} = <strong>{row.total_tokens} tok</strong>
+                    </span>
+                    <span className="font-bold text-teal-700 dark:text-teal-400 text-[11px]">
+                      ~{fmtBrlEst(Number(row.cost_usd) || 0)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <p className="text-xs text-slate-500 pt-2 border-t border-slate-100 dark:border-slate-800">
+            Ainda não há chamadas registradas. Assim que a IA responder uma mensagem no WhatsApp, o consumo exato aparece aqui automaticamente.
+          </p>
+        )}
+      </section>
+    );
+  };
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -728,6 +879,7 @@ export default function PainelPage() {
 
         {/* TAB 2: CONECTAR WHATSAPP */}
         {tab === 'whatsapp' && (
+          <div className="max-w-3xl mx-auto space-y-6">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 max-w-xl mx-auto text-center space-y-5 shadow-sm">
             <div className="flex items-center justify-center gap-2">
               {waStatus?.connected ? (
@@ -781,6 +933,8 @@ export default function PainelPage() {
                 <span>Atualizar status</span>
               </button>
             </div>
+          </div>
+          {renderUsagePanel()}
           </div>
         )}
 
@@ -994,6 +1148,8 @@ export default function PainelPage() {
 
         {/* TAB 4: PEDIDOS & CONVERSAS */}
         {tab === 'pedidos' && (
+          <div className="space-y-6">
+          {renderUsagePanel()}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Orders */}
             <section className="space-y-3">
@@ -1103,6 +1259,7 @@ export default function PainelPage() {
                 })
               )}
             </section>
+          </div>
           </div>
         )}
       </main>

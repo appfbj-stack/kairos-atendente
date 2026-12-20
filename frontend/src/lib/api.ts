@@ -90,6 +90,36 @@ export interface Conversation {
   updated_at: string;
 }
 
+export interface UsageBucket {
+  calls: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  costUsd: number;
+}
+
+export interface UsageLogRow {
+  id: string;
+  customer_phone: string | null;
+  model: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
+  created_at: string;
+}
+
+export interface StoreUsageResponse {
+  limitMode: 'unlimited' | string;
+  activeModel: string;
+  fallbackModel: string;
+  usdToBrl: number;
+  today: UsageBucket;
+  month: UsageBucket;
+  allTime: UsageBucket;
+  recent: UsageLogRow[];
+}
+
 export interface AdminOverview {
   storesTotal: number;
   usersTotal: number;
@@ -253,6 +283,7 @@ export const api = {
         status: string;
         phone: string | null;
       }>('GET', '/api/store/whatsapp/status'),
+    usage: () => apiRequest<StoreUsageResponse>('GET', '/api/store/usage'),
   },
 
   products: {

@@ -30,6 +30,31 @@ interface PendingDebounce {
 const MAX_CONTEXT_MESSAGES = 10;
 const debounceMap = new Map<string, PendingDebounce>();
 
+const MODEL_RATES_USD_PER_1M: Record<string, { in: number; out: number }> = {
+  'google/gemini-2.5-flash-lite': { in: 0.1, out: 0.4 },
+  'google/gemini-2.5-flash': { in: 0.15, out: 0.6 },
+  'openai/gpt-4o-mini': { in: 0.15, out: 0.6 },
+};
+
+export function estimateCostUsd(
+  model: string,
+  promptTokens: number,
+  completionTokens: number,
+  reportedCost?: unknown,
+): number {
+  if (typeof reportedCost === 'number' && Number.isFinite(reportedCost) && reportedCost > 0) {
+    return reportedCost;
+  }
+  const normalized = model.toLowerCase();
+  const matchedKey = Object.keys(MODEL_RATES_USD_PER_1M).find((k) => normalized.includes(k));
+  const rate = matchedKey
+    ? MODEL_RATES_USD_PER_1M[matchedKey]!
+    : { in: 0.15, out: 0.6 };
+  const p = Math.max(0, Number(promptTokens) || 0);
+  const c = Math.max(0, Number(completionTokens) || 0);
+  return (p * rate.in + c * rate.out) / 1_000_000;
+}
+
 const AI_TOOLS = [
   {
     type: 'function',
@@ -287,6 +312,33 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
 
   for (let round = 0; round < 5; round++) {
     const completion = await callOpenRouter(llmMessages, AI_TOOLS);
+    const usage = (completion?.usage ?? {}) as Record<string, unknown>;
+    const promptTokens = Number(usage.prompt_tokens) || 0;
+    const completionTokens = Number(usage.completion_tokens) || 0;
+    const totalTokens = Number(usage.total_tokens) || promptTokens + completionTokens;
+    const usedModel = String(completion?.model || config.openRouterModel);
+    const costUsd = estimateCostUsd(usedModel, promptTokens, completionTokens, usage.cost);
+    if (totalTokens > 0 || costUsd > 0) {
+      try {
+        await pool.query(
+          `INSERT INTO ai_usage_logs
+             (store_id, conversation_id, customer_phone, model, prompt_tokens, completion_tokens, total_tokens, cost_usd)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [
+            store.id,
+            conv.id,
+            msg.fromPhone,
+            usedModel.slice(0, 120),
+            promptTokens,
+            completionTokens,
+            totalTokens,
+            costUsd,
+          ],
+        );
+      } catch (logErr) {
+        console.warn('[aiAgent] falha ao registrar uso de tokens:', logErr);
+      }
+    }
     const choice = completion.choices?.[0]?.message;
     if (!choice) break;
 

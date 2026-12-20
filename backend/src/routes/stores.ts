@@ -161,4 +161,70 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
     const status = await getConnectionStatus(provider, instanceName, instanceToken);
     return reply.send({ provider, instance: instanceName, ...status });
   });
+
+  /** Consumo de tokens e custo estimado de IA da loja (modo liberado por enquanto) */
+  app.get('/api/store/usage', { preHandler: requireAuth }, async (req, reply) => {
+    const [aggRes, recentRes] = await Promise.all([
+      pool.query(
+        `SELECT
+           COUNT(*) FILTER (WHERE created_at >= DATE_TRUNC('day', NOW() AT TIME ZONE 'America/Sao_Paulo') AT TIME ZONE 'America/Sao_Paulo')::int AS today_calls,
+           COALESCE(SUM(prompt_tokens) FILTER (WHERE created_at >= DATE_TRUNC('day', NOW() AT TIME ZONE 'America/Sao_Paulo') AT TIME ZONE 'America/Sao_Paulo'), 0)::int AS today_prompt_tokens,
+           COALESCE(SUM(completion_tokens) FILTER (WHERE created_at >= DATE_TRUNC('day', NOW() AT TIME ZONE 'America/Sao_Paulo') AT TIME ZONE 'America/Sao_Paulo'), 0)::int AS today_completion_tokens,
+           COALESCE(SUM(total_tokens) FILTER (WHERE created_at >= DATE_TRUNC('day', NOW() AT TIME ZONE 'America/Sao_Paulo') AT TIME ZONE 'America/Sao_Paulo'), 0)::int AS today_total_tokens,
+           COALESCE(SUM(cost_usd) FILTER (WHERE created_at >= DATE_TRUNC('day', NOW() AT TIME ZONE 'America/Sao_Paulo') AT TIME ZONE 'America/Sao_Paulo'), 0)::float8 AS today_cost_usd,
+           COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days')::int AS month_calls,
+           COALESCE(SUM(prompt_tokens) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days'), 0)::int AS month_prompt_tokens,
+           COALESCE(SUM(completion_tokens) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days'), 0)::int AS month_completion_tokens,
+           COALESCE(SUM(total_tokens) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days'), 0)::int AS month_total_tokens,
+           COALESCE(SUM(cost_usd) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days'), 0)::float8 AS month_cost_usd,
+           COUNT(*)::int AS all_calls,
+           COALESCE(SUM(prompt_tokens), 0)::int AS all_prompt_tokens,
+           COALESCE(SUM(completion_tokens), 0)::int AS all_completion_tokens,
+           COALESCE(SUM(total_tokens), 0)::int AS all_total_tokens,
+           COALESCE(SUM(cost_usd), 0)::float8 AS all_cost_usd
+         FROM ai_usage_logs
+         WHERE store_id = $1`,
+        [req.auth!.storeId],
+      ),
+      pool.query(
+        `SELECT id, customer_phone, model, prompt_tokens, completion_tokens, total_tokens,
+                cost_usd::float8 AS cost_usd, created_at
+         FROM ai_usage_logs
+         WHERE store_id = $1
+         ORDER BY created_at DESC
+         LIMIT 10`,
+        [req.auth!.storeId],
+      ),
+    ]);
+
+    const r = aggRes.rows[0] ?? {};
+    return reply.send({
+      limitMode: 'unlimited',
+      activeModel: config.openRouterModel,
+      fallbackModel: config.openRouterFallbackModel,
+      usdToBrl: 5.8,
+      today: {
+        calls: Number(r.today_calls) || 0,
+        promptTokens: Number(r.today_prompt_tokens) || 0,
+        completionTokens: Number(r.today_completion_tokens) || 0,
+        totalTokens: Number(r.today_total_tokens) || 0,
+        costUsd: Number(r.today_cost_usd) || 0,
+      },
+      month: {
+        calls: Number(r.month_calls) || 0,
+        promptTokens: Number(r.month_prompt_tokens) || 0,
+        completionTokens: Number(r.month_completion_tokens) || 0,
+        totalTokens: Number(r.month_total_tokens) || 0,
+        costUsd: Number(r.month_cost_usd) || 0,
+      },
+      allTime: {
+        calls: Number(r.all_calls) || 0,
+        promptTokens: Number(r.all_prompt_tokens) || 0,
+        completionTokens: Number(r.all_completion_tokens) || 0,
+        totalTokens: Number(r.all_total_tokens) || 0,
+        costUsd: Number(r.all_cost_usd) || 0,
+      },
+      recent: recentRes.rows,
+    });
+  });
 }
