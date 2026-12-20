@@ -1,0 +1,1091 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import Link from 'next/link';
+import {
+  Bot,
+  Check,
+  CheckCircle2,
+  ClipboardList,
+  Copy,
+  ExternalLink,
+  Loader2,
+  LogOut,
+  Package,
+  PauseCircle,
+  PlayCircle,
+  Plus,
+  QrCode,
+  RefreshCw,
+  Save,
+  Store as StoreIcon,
+  Trash2,
+  Wifi,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import { ThemeToggle } from '@/components/ThemeToggle';
+import {
+  api,
+  formatBrl,
+  getToken,
+  setToken,
+  type Conversation,
+  type DeliveryFeeConfig,
+  type NicheTemplate,
+  type Order,
+  type Product,
+  type ProductVariation,
+  type Store,
+} from '@/lib/api';
+
+type Tab = 'loja' | 'whatsapp' | 'produtos' | 'pedidos';
+
+const STATUS_BADGE: Record<Order['status'], string> = {
+  pendente: 'bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-100',
+  reservado: 'bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200',
+  pago: 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200',
+  entregue: 'bg-teal-100 text-teal-900 dark:bg-teal-900/50 dark:text-teal-200',
+  cancelado: 'bg-rose-100 text-rose-900 dark:bg-rose-900/50 dark:text-rose-200',
+};
+
+export default function PainelPage() {
+  const router = useRouter();
+  const [tab, setTab] = useState<Tab>('loja');
+  const [booting, setBooting] = useState(true);
+  const [store, setStore] = useState<Store | null>(null);
+  const [niches, setNiches] = useState<NicheTemplate[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [toast, setToast] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  // Store form state
+  const [storeForm, setStoreForm] = useState({
+    name: '',
+    niche: 'geral',
+    logoUrl: '',
+    primaryColor: '#0d9488',
+    address: '',
+    businessHours: '',
+    instagramUrl: '',
+    ownerPhone: '',
+    aiEnabled: true,
+    whatsappProvider: 'waha' as 'waha' | 'evolution',
+    pixProvider: 'mock' as 'mock' | 'mercadopago' | 'asaas',
+    pixApiKey: '',
+    feeType: 'fixed' as 'fixed' | 'neighborhood',
+    feeAmount: '10',
+    feeJson: '{"Campolim": 8, "Centro": 6}',
+    feeDefault: '15',
+  });
+  const [savingStore, setSavingStore] = useState(false);
+
+  // WhatsApp QR state
+  const [waStatus, setWaStatus] = useState<{
+    connected: boolean;
+    status: string;
+    phone: string | null;
+    instance: string;
+    provider: string;
+  } | null>(null);
+  const [qrData, setQrData] = useState<{ qrBase64: string | null; qrText: string | null } | null>(null);
+  const [loadingQr, setLoadingQr] = useState(false);
+
+  // Product editor state
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [prodForm, setProdForm] = useState<{
+    name: string;
+    description: string;
+    price: string;
+    imageUrl: string;
+    active: boolean;
+    variations: ProductVariation[];
+  }>({
+    name: '',
+    description: '',
+    price: '',
+    imageUrl: '',
+    active: true,
+    variations: [{ label: 'Único', stock: 5 }],
+  });
+  const [savingProd, setSavingProd] = useState(false);
+
+  const notify = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((prev) => (prev === msg ? null : prev)), 3000);
+  };
+
+  const hydrateStoreForm = (s: Store) => {
+    const df = (s.delivery_fee ?? { type: 'fixed', amount: 0 }) as DeliveryFeeConfig;
+    setStoreForm({
+      name: s.name || '',
+      niche: s.niche || 'geral',
+      logoUrl: s.logo_url || '',
+      primaryColor: s.primary_color || '#0d9488',
+      address: s.address || '',
+      businessHours: s.business_hours || '',
+      instagramUrl: s.instagram_url || '',
+      ownerPhone: s.owner_phone || '',
+      aiEnabled: Boolean(s.ai_enabled),
+      whatsappProvider: s.whatsapp_provider || 'waha',
+      pixProvider: s.pix_provider || 'mock',
+      pixApiKey: '',
+      feeType: df.type === 'neighborhood' ? 'neighborhood' : 'fixed',
+      feeAmount: String(df.amount ?? 0),
+      feeJson: JSON.stringify(df.fees ?? { Campolim: 8, Centro: 6 }, null, 2),
+      feeDefault: String(df.default_amount ?? 15),
+    });
+  };
+
+  const loadAll = useCallback(async () => {
+    setError(null);
+    try {
+      const [nichesRes, storeRes, prodsRes, ordsRes, convsRes] = await Promise.all([
+        api.niches().catch(() => ({ niches: [] })),
+        api.store.get(),
+        api.products.list(),
+        api.orders.list(),
+        api.conversations.list(),
+      ]);
+      setNiches(nichesRes.niches);
+      setStore(storeRes.store);
+      hydrateStoreForm(storeRes.store);
+      setProducts(prodsRes.products);
+      setOrders(ordsRes.orders);
+      setConversations(convsRes.conversations);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao carregar painel.';
+      if (msg.toLowerCase().includes('token') || msg.toLowerCase().includes('sessão')) {
+        setToken(null);
+        router.replace('/');
+        return;
+      }
+      setError(msg);
+    } finally {
+      setBooting(false);
+    }
+  }, [router]);
+
+  useEffect(() => {
+    if (!getToken()) {
+      router.replace('/');
+      return;
+    }
+    void loadAll();
+  }, [loadAll, router]);
+
+  const checkWaStatus = useCallback(async () => {
+    try {
+      const res = await api.store.whatsappStatus();
+      setWaStatus(res);
+      if (res.connected) setQrData(null);
+    } catch {
+      // Gateway pode estar offline no ambiente local
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab !== 'whatsapp') return;
+    void checkWaStatus();
+    const timer = setInterval(() => void checkWaStatus(), 5000);
+    return () => clearInterval(timer);
+  }, [tab, checkWaStatus]);
+
+  useEffect(() => {
+    if (tab !== 'pedidos') return;
+    const timer = setInterval(() => {
+      void Promise.all([api.orders.list(), api.conversations.list()])
+        .then(([o, c]) => {
+          setOrders(o.orders);
+          setConversations(c.conversations);
+        })
+        .catch(() => undefined);
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [tab]);
+
+  const handleSaveStore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingStore(true);
+    setError(null);
+    try {
+      let deliveryFee: DeliveryFeeConfig;
+      if (storeForm.feeType === 'neighborhood') {
+        const parsedFees = JSON.parse(storeForm.feeJson || '{}') as Record<string, number>;
+        deliveryFee = {
+          type: 'neighborhood',
+          fees: parsedFees,
+          default_amount: Number(storeForm.feeDefault) || 0,
+        };
+      } else {
+        deliveryFee = {
+          type: 'fixed',
+          amount: Number(storeForm.feeAmount) || 0,
+        };
+      }
+
+      const payload: Record<string, unknown> = {
+        name: storeForm.name.trim(),
+        niche: storeForm.niche,
+        logoUrl: storeForm.logoUrl.trim() || null,
+        primaryColor: storeForm.primaryColor,
+        address: storeForm.address.trim() || null,
+        businessHours: storeForm.businessHours.trim() || null,
+        instagramUrl: storeForm.instagramUrl.trim() || null,
+        ownerPhone: storeForm.ownerPhone.trim(),
+        aiEnabled: storeForm.aiEnabled,
+        whatsappProvider: storeForm.whatsappProvider,
+        pixProvider: storeForm.pixProvider,
+        deliveryFee,
+      };
+      if (storeForm.pixApiKey.trim()) {
+        payload.pixApiKey = storeForm.pixApiKey.trim();
+      }
+
+      const res = await api.store.update(payload);
+      setStore(res.store);
+      hydrateStoreForm(res.store);
+      notify('Configurações da loja salvas!');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao salvar loja.');
+    } finally {
+      setSavingStore(false);
+    }
+  };
+
+  const handleGenerateQr = async () => {
+    setLoadingQr(true);
+    setError(null);
+    try {
+      const res = await api.store.generateQr();
+      setWaStatus({
+        connected: res.connected,
+        status: res.status,
+        phone: null,
+        instance: res.instance,
+        provider: res.provider,
+      });
+      setQrData(res.connected ? null : { qrBase64: res.qrBase64, qrText: res.qrText });
+      if (res.connected) notify('WhatsApp já está conectado!');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Falha ao conectar no gateway WhatsApp.');
+    } finally {
+      setLoadingQr(false);
+    }
+  };
+
+  const resetProdForm = () => {
+    setEditingId(null);
+    setProdForm({
+      name: '',
+      description: '',
+      price: '',
+      imageUrl: '',
+      active: true,
+      variations: [{ label: 'Único', stock: 5 }],
+    });
+  };
+
+  const handleSaveProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingProd(true);
+    setError(null);
+    try {
+      const payload = {
+        name: prodForm.name.trim(),
+        description: prodForm.description.trim() || null,
+        price: Number(prodForm.price.replace(',', '.')) || 0,
+        imageUrl: prodForm.imageUrl.trim() || null,
+        active: prodForm.active,
+        variations: prodForm.variations
+          .filter((v) => v.label.trim().length > 0)
+          .map((v) => ({ label: v.label.trim(), stock: Math.max(0, Number(v.stock) || 0) })),
+      };
+      if (editingId) {
+        await api.products.update(editingId, payload);
+        notify('Produto atualizado!');
+      } else {
+        await api.products.create(payload);
+        notify('Produto cadastrado!');
+      }
+      resetProdForm();
+      const res = await api.products.list();
+      setProducts(res.products);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao salvar produto.');
+    } finally {
+      setSavingProd(false);
+    }
+  };
+
+  const handleDeleteProduct = async (id: string) => {
+    if (!window.confirm('Deseja excluir este produto?')) return;
+    await api.products.remove(id);
+    setProducts((prev) => prev.filter((p) => p.id !== id));
+    notify('Produto removido.');
+  };
+
+  const handleUpdateOrderStatus = async (id: string, status: Order['status']) => {
+    await api.orders.updateStatus(id, status);
+    setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, status } : o)));
+    notify(`Pedido marcado como ${status}.`);
+  };
+
+  const handleToggleAi = async (conv: Conversation) => {
+    const nextPaused = !conv.ai_paused;
+    await api.conversations.toggleAi(
+      conv.id,
+      nextPaused,
+      nextPaused ? 'Pausada manualmente pelo lojista' : undefined,
+    );
+    setConversations((prev) =>
+      prev.map((c) => (c.id === conv.id ? { ...c, ai_paused: nextPaused } : c)),
+    );
+    notify(nextPaused ? 'IA pausada nesta conversa.' : 'IA retomada nesta conversa.');
+  };
+
+  const handleCopyCatalog = () => {
+    if (!store) return;
+    const url = `${window.location.origin}/${store.slug}`;
+    void navigator.clipboard.writeText(url);
+    setCopiedLink(true);
+    setTimeout(() => setCopiedLink(false), 2000);
+  };
+
+  if (booting) {
+    return (
+      <div className="min-h-screen flex items-center justify-center gap-2 text-slate-600 dark:text-slate-300">
+        <Loader2 className="w-5 h-5 animate-spin text-teal-600" />
+        <span className="text-sm font-medium">Carregando painel da loja...</span>
+      </div>
+    );
+  }
+
+  const activeNiche = niches.find((n) => n.niche === storeForm.niche);
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      {/* Top Bar */}
+      <header className="sticky top-0 z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200 dark:border-slate-800">
+        <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div
+              className="w-9 h-9 rounded-xl text-white flex items-center justify-center shrink-0 font-black"
+              style={{ backgroundColor: store?.primary_color || '#0d9488' }}
+            >
+              {(store?.name || 'K').slice(0, 1).toUpperCase()}
+            </div>
+            <div className="min-w-0">
+              <p className="font-extrabold text-sm truncate">{store?.name || 'Minha Loja'}</p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">/{store?.slug}</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {store && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleCopyCatalog}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedLink ? 'Copiado!' : 'Copiar link'}</span>
+                </button>
+                <Link
+                  href={`/${store.slug}`}
+                  target="_blank"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold"
+                >
+                  <span>Mini-Loja</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </Link>
+              </>
+            )}
+            <ThemeToggle />
+            <button
+              type="button"
+              onClick={() => {
+                setToken(null);
+                router.replace('/');
+              }}
+              title="Sair"
+              className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/50"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Navigation Tabs */}
+        <div className="max-w-6xl mx-auto px-4 flex gap-1 overflow-x-auto">
+          {[
+            { id: 'loja' as Tab, label: 'Minha Loja', icon: StoreIcon },
+            { id: 'whatsapp' as Tab, label: 'Conectar WhatsApp', icon: QrCode },
+            { id: 'produtos' as Tab, label: `Meus Produtos (${products.length})`, icon: Package },
+            { id: 'pedidos' as Tab, label: `Pedidos & IA (${orders.length})`, icon: ClipboardList },
+          ].map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`flex items-center gap-1.5 px-3.5 py-2.5 text-xs sm:text-sm font-bold border-b-2 whitespace-nowrap transition ${
+                tab === id
+                  ? 'border-teal-600 text-teal-700 dark:text-teal-400'
+                  : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-6 space-y-5">
+        {error && (
+          <div className="rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 px-4 py-3 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
+            <span>{error}</span>
+            <button type="button" onClick={() => setError(null)}>
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* TAB 1: MINHA LOJA */}
+        {tab === 'loja' && (
+          <form
+            onSubmit={handleSaveStore}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-5 shadow-sm"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+              <div>
+                <h2 className="text-lg font-extrabold">Configurações da Loja</h2>
+                <p className="text-xs text-slate-500">
+                  As informações abaixo são exibidas na Mini-Loja pública e usadas pela IA no WhatsApp.
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={storeForm.aiEnabled}
+                  onChange={(e) => setStoreForm((f) => ({ ...f, aiEnabled: e.target.checked }))}
+                  className="w-4 h-4 accent-teal-600"
+                />
+                <Bot className="w-4 h-4 text-teal-600" />
+                <span>Vendedor IA ativo</span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-bold mb-1">Nome da loja</label>
+                <input
+                  type="text"
+                  required
+                  value={storeForm.name}
+                  onChange={(e) => setStoreForm((f) => ({ ...f, name: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold mb-1">Nicho de vendas</label>
+                <select
+                  value={storeForm.niche}
+                  onChange={(e) => setStoreForm((f) => ({ ...f, niche: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                >
+                  {niches.map((n) => (
+                    <option key={n.niche} value={n.niche}>
+                      {n.display_name}
+                    </option>
+                  ))}
+                </select>
+                {activeNiche && (
+                  <p className="text-[11px] text-slate-500 mt-1">Variações: {activeNiche.variation_hint}</p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold mb-1">Cor principal</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={storeForm.primaryColor}
+                    onChange={(e) => setStoreForm((f) => ({ ...f, primaryColor: e.target.value }))}
+                    className="w-11 h-10 rounded-lg border border-slate-300 dark:border-slate-700 cursor-pointer"
+                  />
+                  <input
+                    type="text"
+                    value={storeForm.primaryColor}
+                    onChange={(e) => setStoreForm((f) => ({ ...f, primaryColor: e.target.value }))}
+                    className="flex-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold mb-1">URL da Logo</label>
+                <input
+                  type="url"
+                  value={storeForm.logoUrl}
+                  onChange={(e) => setStoreForm((f) => ({ ...f, logoUrl: e.target.value }))}
+                  placeholder="https://.../logo.png"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold mb-1">WhatsApp do lojista (alertas)</label>
+                <input
+                  type="text"
+                  required
+                  value={storeForm.ownerPhone}
+                  onChange={(e) => setStoreForm((f) => ({ ...f, ownerPhone: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold mb-1">Instagram</label>
+                <input
+                  type="text"
+                  value={storeForm.instagramUrl}
+                  onChange={(e) => setStoreForm((f) => ({ ...f, instagramUrl: e.target.value }))}
+                  placeholder="https://instagram.com/sualoja"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-bold mb-1">Endereço completo</label>
+                <input
+                  type="text"
+                  value={storeForm.address}
+                  onChange={(e) => setStoreForm((f) => ({ ...f, address: e.target.value }))}
+                  placeholder="Rua, número, bairro, cidade"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold mb-1">Horário de funcionamento</label>
+                <input
+                  type="text"
+                  value={storeForm.businessHours}
+                  onChange={(e) => setStoreForm((f) => ({ ...f, businessHours: e.target.value }))}
+                  placeholder="Seg a Sáb · 09h às 19h"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+              </div>
+            </div>
+
+            {/* Delivery Fee */}
+            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+              <div className="flex items-center gap-3">
+                <span className="text-xs font-bold">Taxa de entrega:</span>
+                <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">
+                  <input
+                    type="radio"
+                    checked={storeForm.feeType === 'fixed'}
+                    onChange={() => setStoreForm((f) => ({ ...f, feeType: 'fixed' }))}
+                  />
+                  Fixa
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer">
+                  <input
+                    type="radio"
+                    checked={storeForm.feeType === 'neighborhood'}
+                    onChange={() => setStoreForm((f) => ({ ...f, feeType: 'neighborhood' }))}
+                  />
+                  Por bairro (JSON)
+                </label>
+              </div>
+              {storeForm.feeType === 'fixed' ? (
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={storeForm.feeAmount}
+                  onChange={(e) => setStoreForm((f) => ({ ...f, feeAmount: e.target.value }))}
+                  className="w-40 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <textarea
+                    rows={3}
+                    value={storeForm.feeJson}
+                    onChange={(e) => setStoreForm((f) => ({ ...f, feeJson: e.target.value }))}
+                    className="sm:col-span-2 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-xs"
+                  />
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Outros bairros (R$)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={storeForm.feeDefault}
+                      onChange={(e) => setStoreForm((f) => ({ ...f, feeDefault: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Integrations */}
+            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-bold mb-1">Gateway WhatsApp</label>
+                <select
+                  value={storeForm.whatsappProvider}
+                  onChange={(e) =>
+                    setStoreForm((f) => ({
+                      ...f,
+                      whatsappProvider: e.target.value as 'waha' | 'evolution',
+                    }))
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                >
+                  <option value="waha">WAHA (VPS atual)</option>
+                  <option value="evolution">Evolution API</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">Provedor Pix Dinâmico</label>
+                <select
+                  value={storeForm.pixProvider}
+                  onChange={(e) =>
+                    setStoreForm((f) => ({
+                      ...f,
+                      pixProvider: e.target.value as 'mock' | 'mercadopago' | 'asaas',
+                    }))
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                >
+                  <option value="mock">Mock (Testes)</option>
+                  <option value="mercadopago">Mercado Pago</option>
+                  <option value="asaas">Asaas</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">
+                  Chave API Pix {store?.pix_key_configured ? '✅ (Configurada)' : '(Opcional)'}
+                </label>
+                <input
+                  type="password"
+                  value={storeForm.pixApiKey}
+                  onChange={(e) => setStoreForm((f) => ({ ...f, pixApiKey: e.target.value }))}
+                  placeholder={store?.pix_key_configured ? 'Deixe em branco para manter' : 'Cole seu token Pix'}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={savingStore}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-sm font-bold shadow-sm"
+              >
+                {savingStore ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                <span>Salvar Configurações</span>
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* TAB 2: CONECTAR WHATSAPP */}
+        {tab === 'whatsapp' && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 max-w-xl mx-auto text-center space-y-5 shadow-sm">
+            <div className="flex items-center justify-center gap-2">
+              {waStatus?.connected ? (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 text-xs font-bold">
+                  <Wifi className="w-4 h-4" /> Conectado ({waStatus.phone || waStatus.status})
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200 text-xs font-bold">
+                  <WifiOff className="w-4 h-4" /> Desconectado ({waStatus?.status || 'AGUARDANDO'})
+                </span>
+              )}
+            </div>
+
+            <div>
+              <h2 className="text-xl font-black">Conectar WhatsApp da Loja</h2>
+              <p className="text-xs text-slate-500 mt-1">
+                Sessão: <code>{store?.evolution_instance}</code> • Gateway:{' '}
+                <strong className="uppercase">{store?.whatsapp_provider}</strong>
+              </p>
+            </div>
+
+            {qrData?.qrBase64 && (
+              <div className="inline-block p-3 bg-white rounded-2xl border-2 border-teal-500 shadow-md">
+                <img src={qrData.qrBase64} alt="QR Code WhatsApp" className="w-60 h-60 object-contain" />
+              </div>
+            )}
+
+            {!qrData?.qrBase64 && qrData?.qrText && (
+              <div className="p-3 bg-slate-100 dark:bg-slate-800 rounded-xl text-xs font-mono break-all">
+                {qrData.qrText}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                disabled={loadingQr}
+                onClick={() => void handleGenerateQr()}
+                className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-sm font-bold shadow-md"
+              >
+                {loadingQr ? <Loader2 className="w-4 h-4 animate-spin" /> : <QrCode className="w-4 h-4" />}
+                <span>Gerar QR Code</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void checkWaStatus()}
+                className="inline-flex items-center gap-1.5 px-4 py-3 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>Atualizar status</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3: MEUS PRODUTOS */}
+        {tab === 'produtos' && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <form
+              onSubmit={handleSaveProduct}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3.5 h-fit shadow-sm"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="font-extrabold text-sm">{editingId ? 'Editar Produto' : 'Novo Produto'}</h3>
+                {editingId && (
+                  <button type="button" onClick={resetProdForm} className="text-xs text-slate-500 hover:underline">
+                    Cancelar
+                  </button>
+                )}
+              </div>
+
+              <input
+                type="text"
+                required
+                placeholder="Nome do produto (ex: Tênis Runner Pro)"
+                value={prodForm.name}
+                onChange={(e) => setProdForm((f) => ({ ...f, name: e.target.value }))}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              />
+              <textarea
+                rows={2}
+                placeholder="Descrição curta"
+                value={prodForm.description}
+                onChange={(e) => setProdForm((f) => ({ ...f, description: e.target.value }))}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  required
+                  placeholder="Preço (R$)"
+                  value={prodForm.price}
+                  onChange={(e) => setProdForm((f) => ({ ...f, price: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+                <label className="flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={prodForm.active}
+                    onChange={(e) => setProdForm((f) => ({ ...f, active: e.target.checked }))}
+                    className="accent-teal-600"
+                  />
+                  Ativo na loja
+                </label>
+              </div>
+              <input
+                type="url"
+                placeholder="URL da foto (opcional)"
+                value={prodForm.imageUrl}
+                onChange={(e) => setProdForm((f) => ({ ...f, imageUrl: e.target.value }))}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              />
+
+              {/* Variações */}
+              <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold">Variações & Estoque</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setProdForm((f) => ({ ...f, variations: [...f.variations, { label: '', stock: 1 }] }))
+                    }
+                    className="text-[11px] font-bold text-teal-600 inline-flex items-center gap-1"
+                  >
+                    <Plus className="w-3 h-3" /> Adicionar
+                  </button>
+                </div>
+                {prodForm.variations.map((v, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      placeholder="Ex: 41 / 100ml / M"
+                      value={v.label}
+                      onChange={(e) =>
+                        setProdForm((f) => ({
+                          ...f,
+                          variations: f.variations.map((item, i) =>
+                            i === idx ? { ...item, label: e.target.value } : item,
+                          ),
+                        }))
+                      }
+                      className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      value={v.stock}
+                      onChange={(e) =>
+                        setProdForm((f) => ({
+                          ...f,
+                          variations: f.variations.map((item, i) =>
+                            i === idx ? { ...item, stock: Number(e.target.value) || 0 } : item,
+                          ),
+                        }))
+                      }
+                      className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    />
+                    {prodForm.variations.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setProdForm((f) => ({
+                            ...f,
+                            variations: f.variations.filter((_, i) => i !== idx),
+                          }))
+                        }
+                        className="p-1.5 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-lg"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingProd}
+                className="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-sm font-bold flex items-center justify-center gap-2"
+              >
+                {savingProd ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                <span>{editingId ? 'Atualizar Produto' : 'Cadastrar Produto'}</span>
+              </button>
+            </form>
+
+            <div className="lg:col-span-2 space-y-3">
+              {products.length === 0 ? (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center text-sm text-slate-500">
+                  Nenhum produto cadastrado ainda. Adicione o primeiro ao lado!
+                </div>
+              ) : (
+                products.map((p) => (
+                  <div
+                    key={p.id}
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex gap-4 items-center"
+                  >
+                    <div className="w-16 h-16 rounded-xl bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0 flex items-center justify-center">
+                      {p.image_url ? (
+                        <img src={p.image_url} alt={p.name} className="w-full h-full object-cover" />
+                      ) : (
+                        <Package className="w-6 h-6 text-slate-400" />
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-bold text-sm truncate">{p.name}</p>
+                        <span
+                          className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                            p.active
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200'
+                              : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {p.active ? 'Ativo' : 'Inativo'}
+                        </span>
+                      </div>
+                      <p className="text-sm font-black text-teal-600 dark:text-teal-400">{formatBrl(p.price)}</p>
+                      <div className="flex flex-wrap gap-1 mt-1">
+                        {(p.variations || []).map((v, i) => (
+                          <span
+                            key={i}
+                            className="text-[10px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                          >
+                            {v.label}: {v.stock} un
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex flex-col gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingId(p.id);
+                          setProdForm({
+                            name: p.name,
+                            description: p.description || '',
+                            price: String(p.price),
+                            imageUrl: p.image_url || '',
+                            active: p.active,
+                            variations: p.variations?.length ? p.variations : [{ label: 'Único', stock: 0 }],
+                          });
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        Editar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteProduct(p.id)}
+                        className="px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-600 text-xs font-bold hover:bg-rose-50 dark:hover:bg-rose-950/50"
+                      >
+                        Excluir
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: PEDIDOS & CONVERSAS */}
+        {tab === 'pedidos' && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Orders */}
+            <section className="space-y-3">
+              <h2 className="font-extrabold text-base">Pedidos em Tempo Real ({orders.length})</h2>
+              {orders.length === 0 ? (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center text-xs text-slate-500">
+                  Nenhum pedido ainda.
+                </div>
+              ) : (
+                orders.map((o) => (
+                  <div
+                    key={o.id}
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="font-bold text-sm">{o.customer_name || o.customer_phone}</p>
+                        <p className="text-[11px] text-slate-500">
+                          #{o.id.slice(0, 8)} • {o.delivery_type === 'entrega' ? 'Entrega' : 'Retirada'}
+                        </p>
+                      </div>
+                      <span className={`text-[11px] px-2.5 py-0.5 rounded-full font-bold capitalize ${STATUS_BADGE[o.status]}`}>
+                        {o.status}
+                      </span>
+                    </div>
+                    <ul className="text-xs text-slate-600 dark:text-slate-300 space-y-0.5">
+                      {(o.items || []).map((it, i) => (
+                        <li key={i}>
+                          • {it.quantity}x {it.name} {it.variation ? `(${it.variation})` : ''} — {formatBrl(it.subtotal)}
+                        </li>
+                      ))}
+                    </ul>
+                    {o.delivery_address && (
+                      <p className="text-[11px] text-slate-500">Endereço: {o.delivery_address}</p>
+                    )}
+                    <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <span className="font-black text-teal-600 dark:text-teal-400">{formatBrl(o.total)}</span>
+                      <select
+                        value={o.status}
+                        onChange={(e) => void handleUpdateOrderStatus(o.id, e.target.value as Order['status'])}
+                        className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold"
+                      >
+                        <option value="pendente">pendente</option>
+                        <option value="reservado">reservado</option>
+                        <option value="pago">pago</option>
+                        <option value="entregue">entregue</option>
+                        <option value="cancelado">cancelado</option>
+                      </select>
+                    </div>
+                  </div>
+                ))
+              )}
+            </section>
+
+            {/* Conversations + Big Pause AI button */}
+            <section className="space-y-3">
+              <h2 className="font-extrabold text-base">Conversas do WhatsApp ({conversations.length})</h2>
+              {conversations.length === 0 ? (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center text-xs text-slate-500">
+                  Nenhuma conversa recebida ainda.
+                </div>
+              ) : (
+                conversations.map((c) => {
+                  const lastMsg = c.messages?.[c.messages.length - 1];
+                  return (
+                    <div
+                      key={c.id}
+                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="font-bold text-sm">{c.customer_name || c.customer_phone}</p>
+                          <p className="text-[11px] text-slate-500">{c.customer_phone}</p>
+                        </div>
+                        <span
+                          className={`text-[11px] px-2.5 py-0.5 rounded-full font-bold ${
+                            c.ai_paused
+                              ? 'bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200'
+                              : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200'
+                          }`}
+                        >
+                          {c.ai_paused ? 'IA Pausada' : 'IA Ativa'}
+                        </span>
+                      </div>
+                      {lastMsg && (
+                        <p className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 rounded-xl p-2.5 line-clamp-2">
+                          <strong>{lastMsg.role === 'user' ? 'Cliente' : 'IA'}:</strong> {lastMsg.content}
+                        </p>
+                      )}
+                      {c.pause_reason && c.ai_paused && (
+                        <p className="text-[11px] text-amber-600 dark:text-amber-400">Motivo: {c.pause_reason}</p>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleAi(c)}
+                        className={`w-full py-2.5 rounded-xl font-extrabold text-sm flex items-center justify-center gap-2 transition ${
+                          c.ai_paused
+                            ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                            : 'bg-rose-600 hover:bg-rose-700 text-white'
+                        }`}
+                      >
+                        {c.ai_paused ? <PlayCircle className="w-4 h-4" /> : <PauseCircle className="w-4 h-4" />}
+                        <span>{c.ai_paused ? 'Retomar IA' : 'Pausar IA'}</span>
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </section>
+          </div>
+        )}
+      </main>
+
+      {toast && (
+        <div className="fixed bottom-4 right-4 z-50 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold shadow-xl">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+          <span>{toast}</span>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -47,7 +47,7 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-vendedor}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-kairos_vendedor}}
       JWT_SECRET: ${JWT_SECRET:?Defina JWT_SECRET no .env}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Defina ENCRYPTION_KEY (32 bytes hex) no .env}
-      PUBLIC_APP_URL: ${PUBLIC_APP_URL:-https://vendas.kairostecnologia.cloud}
+      PUBLIC_APP_URL: ${PUBLIC_APP_URL:-https://atendente.kairostecnologia.cloud}
       # OpenRouter (LLM com Visão, Áudio e Function Calling)
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?Defina OPENROUTER_API_KEY no .env}
       OPENROUTER_MODEL: ${OPENROUTER_MODEL:-google/gemini-2.5-flash-lite}
@@ -79,7 +79,7 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       args:
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-https://vendas.kairostecnologia.cloud/api}
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-https://atendente.kairostecnologia.cloud/api}
     container_name: kairos-vendedor-web
     restart: unless-stopped
     depends_on:
@@ -87,7 +87,7 @@ services:
     environment:
       NODE_ENV: production
       PORT: 3252
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-https://vendas.kairostecnologia.cloud/api}
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-https://atendente.kairostecnologia.cloud/api}
     ports:
       - "127.0.0.1:3252:3252"
     networks:

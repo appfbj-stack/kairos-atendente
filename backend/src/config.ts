@@ -10,7 +10,7 @@ export const config = {
   encryptionKeyHex:
     process.env.ENCRYPTION_KEY ??
     '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-  publicAppUrl: (process.env.PUBLIC_APP_URL ?? 'https://vendas.kairostecnologia.cloud').replace(/\/+$/, ''),
+  publicAppUrl: (process.env.PUBLIC_APP_URL ?? 'https://atendente.kairostecnologia.cloud').replace(/\/+$/, ''),
   openRouterApiKey: process.env.OPENROUTER_API_KEY ?? '',
   openRouterModel: process.env.OPENROUTER_MODEL ?? 'google/gemini-2.5-flash-lite',
   openRouterFallbackModel: process.env.OPENROUTER_FALLBACK_MODEL ?? 'google/gemini-2.0-flash-001',
