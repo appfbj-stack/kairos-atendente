@@ -27,6 +27,11 @@ import {
   timingSafeSecretMatch,
   verifyHmacSha256,
 } from '../utils/crypto.js';
+import {
+  collectProductionSecretProblems,
+  isWeakEncryptionKey,
+  isWeakJwtSecret,
+} from '../utils/secretPolicy.js';
 
 test('encryptSecret e decryptSecret preservam texto com AES-256-GCM', () => {
   const secret = 'mp_live_chave_super_secreta_123';
@@ -434,4 +439,54 @@ test('createDynamicPix recusa provedor real sem chave (fail-closed) e mock sem s
   const semStatus = parsePixWebhook('mock', { pix_payment_id: 'mock_pix_1' });
   assert.ok(semStatus);
   assert.equal(semStatus.status, 'pending');
+});
+
+test('fail-fast de producao recusa os placeholders do .env.example', () => {
+  // JWT_SECRET do .env.example: 27 caracteres, placeholder.
+  assert.equal(
+    isWeakJwtSecret('TROQUE_POR_SEGREDO_64_CHARS'),
+    true,
+    'placeholder do .env.example deve ser recusado',
+  );
+  // ENCRYPTION_KEY do .env.example: 64 zeros (baixa entropia).
+  assert.equal(
+    isWeakEncryptionKey('0000000000000000000000000000000000000000000000000000000000000000'),
+    true,
+    'chave de 64 zeros deve ser recusada',
+  );
+  // Default de desenvolvimento em config.ts.
+  assert.equal(isWeakJwtSecret('dev_only_jwt_secret_change_in_prod_64chars'), true);
+  assert.equal(
+    isWeakEncryptionKey('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'),
+    true,
+  );
+
+  const problemas = collectProductionSecretProblems({
+    jwtSecret: 'TROQUE_POR_SEGREDO_64_CHARS',
+    encryptionKeyHex: '0'.repeat(64),
+  });
+  assert.equal(problemas.length, 2);
+  assert.match(problemas.join(' | '), /JWT_SECRET/);
+  assert.match(problemas.join(' | '), /ENCRYPTION_KEY/);
+  // A mensagem nunca pode vazar o valor do segredo.
+  assert.doesNotMatch(problemas.join(' | '), /TROQUE_POR_SEGREDO_64_CHARS/);
+});
+
+test('fail-fast de producao aceita segredos reais e recusa segredos fracos', () => {
+  const jwtOk = 'ddb646aade47041f7f9820f10d03ab42c4d5997a21a60a40ad18875d3f4c05ed';
+  const encOk = 'b7b52ac9a0bec53939ee3744ccad550d773893d4880b2d4936c08d707451e36c';
+
+  assert.equal(isWeakJwtSecret(jwtOk), false);
+  assert.equal(isWeakEncryptionKey(encOk), false);
+  assert.deepEqual(
+    collectProductionSecretProblems({ jwtSecret: jwtOk, encryptionKeyHex: encOk }),
+    [],
+  );
+
+  assert.equal(isWeakJwtSecret(undefined), true);
+  assert.equal(isWeakJwtSecret('   '), true);
+  assert.equal(isWeakJwtSecret('curto'), true);
+  assert.equal(isWeakEncryptionKey(undefined), true);
+  assert.equal(isWeakEncryptionKey('abc123'), true);
+  assert.equal(isWeakEncryptionKey('z'.repeat(64)), true, 'caractere repetido tem entropia baixa');
 });

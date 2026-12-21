@@ -14,6 +14,7 @@ import { publicCatalogRoutes } from './routes/publicCatalog.js';
 import { storeRoutes } from './routes/stores.js';
 import { uploadRoutes } from './routes/uploads.js';
 import { webhookRoutes } from './routes/webhooks.js';
+import { collectProductionSecretProblems } from './utils/secretPolicy.js';
 
 export async function buildServer() {
   const app = Fastify({
@@ -88,11 +89,15 @@ export async function buildServer() {
 
 async function start() {
   if (config.nodeEnv === 'production') {
-    if (!config.jwtSecret || config.jwtSecret.includes('dev_only')) {
-      throw new Error('JWT_SECRET inseguro ou ausente em produção.');
-    }
-    if (!config.encryptionKeyHex || config.encryptionKeyHex.startsWith('0123456789abcdef')) {
-      throw new Error('ENCRYPTION_KEY insegura ou ausente em produção.');
+    const secretProblems = collectProductionSecretProblems({
+      jwtSecret: config.jwtSecret,
+      encryptionKeyHex: config.encryptionKeyHex,
+    });
+    if (secretProblems.length > 0) {
+      throw new Error(
+        `Segredos inseguros em producao: ${secretProblems.join(' | ')}. ` +
+          'Gere valores aleatorios: JWT_SECRET com 64+ caracteres e ENCRYPTION_KEY com 64 hex (openssl rand -hex 32).',
+      );
     }
     if (config.pixProvider === 'mock') {
       console.warn(
