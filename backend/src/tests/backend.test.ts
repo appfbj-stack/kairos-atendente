@@ -13,11 +13,15 @@ import { createDynamicPix, parsePixWebhook } from '../services/pixProvider.js';
 import { calculateDeliveryFee } from '../services/stockService.js';
 import { validateAndDecodeImageDataUrl } from '../routes/uploads.js';
 import {
+  buildChatTargets,
   buildWahaWebhookConfig,
   extractSessionName,
   isSafePublicHttpUrl,
+  jidServerOf,
+  normalizeChatJid,
   normalizePhoneFromJid,
   parseIncomingWebhook,
+  parseIncomingWebhookDetailed,
   resolveWahaMediaUrl,
 } from '../services/whatsappGateway.js';
 import {
@@ -176,6 +180,89 @@ test('parseIncomingWebhook prioriza telefone real sobre @lid', () => {
   });
   assert.ok(valid);
   assert.equal(valid.fromPhone, '5515992724313');
+});
+
+test('contato LID preserva o JID do chat e marca isLid', () => {
+  const parsed = parseIncomingWebhookDetailed({
+    event: 'message.any',
+    session: 'loja_kairos_demo',
+    payload: {
+      id: 'waha-lid-2',
+      fromMe: false,
+      from: '118412583911520@lid',
+      chatId: '118412583911520@lid',
+      body: 'Oi',
+    },
+  });
+
+  assert.equal(parsed.reason, 'ok');
+  assert.ok(parsed.message);
+  // Responder exige o JID exato: "118412583911520@c.us" nao existe no WhatsApp.
+  assert.equal(parsed.message.chatJid, '118412583911520@lid');
+  assert.equal(parsed.message.isLid, true);
+  assert.equal(parsed.message.fromPhone, '118412583911520');
+});
+
+test('JID de telefone normaliza s.whatsapp.net para c.us', () => {
+  assert.equal(jidServerOf('118412583911520@lid'), 'lid');
+  assert.equal(jidServerOf('5515992724313@s.whatsapp.net'), 's.whatsapp.net');
+  assert.equal(normalizeChatJid('5515992724313@s.whatsapp.net'), '5515992724313@c.us');
+  assert.equal(normalizeChatJid('118412583911520@lid'), '118412583911520@lid');
+  assert.equal(normalizeChatJid('sem-jid'), '');
+});
+
+test('buildChatTargets monta o JID exato e os fallbacks sem duplicar', () => {
+  assert.deepEqual(
+    buildChatTargets('118412583911520@lid', ['5515992724313@c.us', '118412583911520@lid']),
+    ['118412583911520@lid', '5515992724313@c.us'],
+  );
+  assert.deepEqual(buildChatTargets('5515992724313', []), ['5515992724313@c.us']);
+  assert.deepEqual(buildChatTargets('', ['5515992724313@c.us']), ['5515992724313@c.us']);
+});
+
+test('parseIncomingWebhookDetailed explica o motivo do descarte', () => {
+  const ack = parseIncomingWebhookDetailed({
+    event: 'message.any',
+    session: 'loja_kairos_demo',
+    payload: { id: 'x', fromMe: false, from: '5515992724313@c.us', ack: 2 },
+  });
+  assert.equal(ack.message, null);
+  assert.equal(ack.reason, 'sem_conteudo');
+
+  const echo = parseIncomingWebhookDetailed({
+    event: 'message.any',
+    session: 'loja_kairos_demo',
+    payload: { id: 'x', fromMe: true, from: '5515991522240@c.us', body: 'resposta' },
+  });
+  assert.equal(echo.reason, 'from_me');
+
+  const status = parseIncomingWebhookDetailed({
+    event: 'session.status',
+    session: 'loja_kairos_demo',
+    payload: { status: 'WORKING' },
+  });
+  assert.equal(status.reason, 'evento_sem_mensagem');
+});
+
+test('mídia sem URL nao fica em silencio (pede o reenvio em texto)', () => {
+  const parsed = parseIncomingWebhookDetailed({
+    event: 'message.any',
+    session: 'loja_kairos_demo',
+    payload: {
+      id: 'waha-sticker',
+      fromMe: false,
+      from: '5515992724313@c.us',
+      chatId: '5515992724313@c.us',
+      type: 'sticker',
+      hasMedia: true,
+      media: { mimetype: 'image/webp' },
+    },
+  });
+
+  assert.equal(parsed.reason, 'midia_sem_url');
+  assert.ok(parsed.message);
+  assert.equal(parsed.message.unreadableMedia, true);
+  assert.equal(parsed.message.text, null);
 });
 
 test('calculateDeliveryFee trata retirada, taxa fixa e bairro', () => {

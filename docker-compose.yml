@@ -66,6 +66,9 @@ services:
       # WhatsApp Gateway (único provider: WAHA)
       WAHA_API_URL: ${WAHA_API_URL:-http://waha:3000}
       WAHA_API_KEY: ${WAHA_API_KEY:-}
+      # Estado das sessões do WAHA (somente-leitura): fonte do mapeamento
+      # LID -> telefone dos contatos, usado para responder no JID certo.
+      WAHA_SESSIONS_DIR: /waha-sessions
       # Segredo global LEGADO do webhook (aceito apenas durante a migração).
       # Cada loja usa o próprio segredo, enviado no header x-webhook-secret.
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
@@ -92,6 +95,8 @@ services:
       - "127.0.0.1:3251:3251"
     volumes:
       - kairos_vendedor_uploads:/app/uploads
+      # Somente-leitura: o backend lê o mapeamento LID -> telefone do WAHA.
+      - kairos_vendedor_waha_sessions:/waha-sessions:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3251/health || exit 1"]
       interval: 15s

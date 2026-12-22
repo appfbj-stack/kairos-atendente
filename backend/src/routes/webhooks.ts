@@ -4,7 +4,7 @@ import { pool, withTransaction } from '../db/pool.js';
 import { enqueueIncomingMessage } from '../services/aiAgent.js';
 import { parsePixWebhook, type PixProviderName } from '../services/pixProvider.js';
 import { decryptSecret, timingSafeSecretMatch } from '../utils/crypto.js';
-import { extractSessionName, parseIncomingWebhook, sendText } from '../services/whatsappGateway.js';
+import { extractSessionName, parseIncomingWebhookDetailed, sendText } from '../services/whatsappGateway.js';
 
 /** Lê o segredo do header nativo (preferido) ou da query string (legado). */
 function readProvidedSecret(req: { headers: Record<string, unknown>; query: unknown }): string {
@@ -63,12 +63,31 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
       const q = req.query as Record<string, unknown> | undefined;
       const fallbackInstance =
         typeof q?.instance === 'string' && q.instance.trim() ? q.instance.trim() : undefined;
-      const msg = parseIncomingWebhook(req.body, fallbackInstance);
-      if (msg) {
-        enqueueIncomingMessage(msg);
+      const parsed = parseIncomingWebhookDetailed(req.body, fallbackInstance);
+
+      if (parsed.message) {
+        console.info('[webhook] mensagem recebida', {
+          session: parsed.message.instance,
+          chatJid: parsed.message.chatJid,
+          isLid: parsed.message.isLid,
+          temTexto: Boolean(parsed.message.text),
+          temMidia: Boolean(
+            parsed.message.imageUrl ||
+              parsed.message.audioUrl ||
+              parsed.message.unreadableMedia,
+          ),
+        });
+        enqueueIncomingMessage(parsed.message);
+      } else {
+        // Todo descarte fica registrado com o motivo: é o que permite
+        // auditar "chegou mensagem e o bot não respondeu".
+        console.info('[webhook] mensagem descartada', {
+          motivo: parsed.reason,
+          ...parsed.detail,
+        });
       }
 
-      return reply.send({ ok: true, queued: Boolean(msg) });
+      return reply.send({ ok: true, queued: Boolean(parsed.message), motivo: parsed.reason });
     },
   );
 

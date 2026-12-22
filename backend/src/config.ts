@@ -31,6 +31,13 @@ export const config = {
   wahaApiUrl: (process.env.WAHA_API_URL ?? 'http://127.0.0.1:8083').replace(/\/+$/, ''),
   wahaApiKey: process.env.WAHA_API_KEY ?? '',
   /**
+   * Estado das sessões do WAHA montado em somente-leitura no backend.
+   * É de onde sai o mapeamento LID -> telefone dos contatos (o WhatsApp
+   * passou a endereçar chats 1:1 por LID). Opcional: sem ele o app continua
+   * funcionando, apenas sem continuidade de histórico para contatos LID.
+   */
+  wahaSessionsDir: (process.env.WAHA_SESSIONS_DIR ?? '/waha-sessions').replace(/\/+$/, ''),
+  /**
    * Segredo global legado do webhook. Aceito apenas durante a migração para o
    * segredo por loja; desligar com WEBHOOK_ALLOW_LEGACY_GLOBAL_SECRET=false
    * encerra a janela em que um único segredo serviria para todas as lojas.

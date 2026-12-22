@@ -7,10 +7,24 @@ export interface IncomingWhatsAppMessage {
   provider: WhatsAppProvider;
   instance: string;
   fromPhone: string;
+  /**
+   * JID exato do chat de origem (ex.: `118412583911520@lid`).
+   *
+   * O WhatsApp migrou chats 1:1 para endereçamento LID: o contato passa a
+   * chegar como `<lid>@lid` e o número do telefone some do payload. Responder
+   * exige o JID preservado — montar `<lid>@c.us` (LID com sufixo de telefone)
+   * cria um JID que não existe: o gateway aceita o envio, mas a mensagem nunca
+   * chega ao cliente.
+   */
+  chatJid: string;
+  /** true quando o contato chegou identificado por LID (sem telefone no payload). */
+  isLid: boolean;
   pushName: string | null;
   text: string | null;
   imageUrl: string | null;
   audioUrl: string | null;
+  /** true quando há mídia no payload, mas sem URL para baixar o arquivo. */
+  unreadableMedia: boolean;
   messageId: string | null;
   imageMessageId?: string | null;
   audioMessageId?: string | null;
@@ -46,6 +60,27 @@ export function normalizePhoneFromJid(jid: string | undefined | null): string {
   return sanitizePhone(beforeDevice);
 }
 
+/** Servidor do JID: `c.us`, `lid`, `s.whatsapp.net`, `g.us`. */
+export function jidServerOf(jid: string): string {
+  const at = jid.indexOf('@');
+  if (at < 0) return '';
+  return (jid.slice(at + 1).split(':')[0] ?? '').trim();
+}
+
+/**
+ * Normaliza o JID para o formato que o WAHA entende.
+ * `s.whatsapp.net` vira `c.us`; `lid` é preservado (endereçamento LID).
+ */
+export function normalizeChatJid(jid: string): string {
+  const at = jid.indexOf('@');
+  if (at < 0) return '';
+  const user = jid.slice(0, at).split(':')[0] ?? '';
+  const server = jidServerOf(jid);
+  if (!user || !server) return '';
+  if (server === 's.whatsapp.net') return `${user}@c.us`;
+  return `${user}@${server}`;
+}
+
 /**
  * Monta a configuração de webhook do WAHA.
  * O segredo da loja vai em `customHeaders` (header `x-webhook-secret`), e não
@@ -63,29 +98,65 @@ export function buildWahaWebhookConfig(webhookUrl: string, secret?: string | nul
   return cfg;
 }
 
+/** Resultado do parse do webhook: a mensagem (quando há) e o motivo do descarte. */
+export interface IncomingParseResult {
+  message: IncomingWhatsAppMessage | null;
+  reason: string;
+  detail: Record<string, unknown>;
+}
+
 /**
  * Faz o parse do webhook do WAHA.
  * Ignora mensagens enviadas pela própria loja (fromMe), grupos (@g.us) e status.
+ *
+ * Diferente de `parseIncomingWebhook`, devolve também o motivo do descarte —
+ * é o que permite auditar "chegou mensagem e o bot não respondeu" sem
+ * depender de log de payload cru.
  */
-export function parseIncomingWebhook(
+export function parseIncomingWebhookDetailed(
   body: unknown,
   fallbackInstance?: string,
-): IncomingWhatsAppMessage | null {
-  if (!body || typeof body !== 'object') return null;
+): IncomingParseResult {
+  const drop = (reason: string, detail: Record<string, unknown> = {}): IncomingParseResult => ({
+    message: null,
+    reason,
+    detail,
+  });
+
+  if (!body || typeof body !== 'object') return drop('body_invalido');
   const payload = body as Record<string, any>;
 
   const event = typeof payload.event === 'string' ? payload.event : '';
-  if (!event.startsWith('message')) return null;
-  if (!payload.payload || typeof payload.payload !== 'object') return null;
+  if (!event.startsWith('message')) return drop('evento_sem_mensagem', { event });
+
+  if (!payload.payload || typeof payload.payload !== 'object') {
+    return drop('payload_vazio', { event });
+  }
 
   const p = payload.payload as Record<string, any>;
-  if (p.fromMe === true) return null;
+
+  // Campos seguros para log (sem corpo da mensagem e sem URL de mídia,
+  // que carrega token do gateway).
+  const detail: Record<string, unknown> = {
+    event,
+    from: typeof p.from === 'string' ? p.from : null,
+    chatId: typeof p.chatId === 'string' ? p.chatId : null,
+    fromMe: p.fromMe === true,
+    type: typeof p.type === 'string' ? p.type : null,
+    hasMedia: Boolean(p.media),
+    bodyLen: typeof p.body === 'string' ? p.body.length : 0,
+  };
+
+  if (p.fromMe === true) return drop('from_me', detail);
 
   const fromJid = pickBestJid([p.from, p.chatId]);
-  if (!fromJid || fromJid.includes('@g.us') || fromJid === 'status@broadcast') return null;
+  if (!fromJid) return drop('jid_ausente', detail);
+  if (fromJid.includes('@g.us') || fromJid === 'status@broadcast') {
+    return drop('grupo_ou_status', detail);
+  }
 
   const fromPhone = normalizePhoneFromJid(fromJid);
-  if (!fromPhone) return null;
+  if (!fromPhone) return drop('telefone_invalido', detail);
 
   const instance = String(payload.session ?? fallbackInstance ?? 'default');
   const text = typeof p.body === 'string' && p.body.trim() ? p.body.trim() : null;
@@ -96,18 +167,63 @@ export function parseIncomingWebhook(
     p.hasMedia && (mimetype.startsWith('audio/') || p.type === 'ptt' || p.type === 'audio'),
   );
 
-  if (!text && !mediaUrl) return null;
+  const pushName = typeof p._data?.notifyName === 'string' ? p._data.notifyName : null;
+  const messageId = typeof p.id === 'string' ? p.id : null;
+  const chatJid = normalizeChatJid(fromJid);
+  const isLid = jidServerOf(fromJid) === 'lid';
 
-  return {
-    provider: 'waha',
+  const base = {
+    provider: 'waha' as WhatsAppProvider,
     instance,
     fromPhone,
-    pushName: typeof p._data?.notifyName === 'string' ? p._data.notifyName : null,
-    text,
-    imageUrl: isImage ? mediaUrl : null,
-    audioUrl: isAudio ? mediaUrl : null,
-    messageId: typeof p.id === 'string' ? p.id : null,
+    chatJid,
+    isLid,
+    pushName,
+    messageId,
   };
+
+  if (!text && !mediaUrl) {
+    // Mídia presente sem URL para baixar: ainda é uma mensagem do cliente
+    // (sticker, vídeo, documento). Devolvemos para o agente responder
+    // pedindo o reenvio — antes o bot ficava em silêncio.
+    if (p.media) {
+      return {
+        message: {
+          ...base,
+          text: null,
+          imageUrl: null,
+          audioUrl: null,
+          unreadableMedia: true,
+        },
+        reason: 'midia_sem_url',
+        detail,
+      };
+    }
+    // Sem texto e sem mídia: confirmação de leitura, reação, revogação etc.
+    return drop('sem_conteudo', detail);
+  }
+
+  return {
+    message: {
+      ...base,
+      text,
+      imageUrl: isImage ? mediaUrl : null,
+      audioUrl: isAudio ? mediaUrl : null,
+      unreadableMedia: false,
+    },
+    reason: 'ok',
+    detail,
+  };
+}
+
+/**
+ * Versão enxuta do parse: devolve só a mensagem (ou null).
+ */
+export function parseIncomingWebhook(
+  body: unknown,
+  fallbackInstance?: string,
+): IncomingWhatsAppMessage | null {
+  return parseIncomingWebhookDetailed(body, fallbackInstance).message;
 }
 
 /**
@@ -342,25 +458,125 @@ export async function getConnectionStatus(instanceName: string): Promise<Connect
   };
 }
 
+/**
+ * Cache do mapeamento LID -> telefone.
+ * O WAHA grava `lid-mapping-<lid>_reverse.json` com o telefone real do contato
+ * no estado da sessão. Sem esse arquivo o app segue funcionando usando o LID
+ * como identificador do contato (apenas a continuidade do histórico se perde).
+ */
+const lidPhoneCache = new Map<string, string | null>();
+
+async function readLidMapping(instance: string, lid: string): Promise<string | null> {
+  let raw: string;
+  try {
+    const { readFile } = await import('node:fs/promises');
+    const candidates = [
+      `${config.wahaSessionsDir}/noweb/${instance}/lid-mapping-${lid}_reverse.json`,
+      `${config.wahaSessionsDir}/noweb/${instance}/lid-mapping-${lid}.json`,
+      `${config.wahaSessionsDir}/${instance}/lid-mapping-${lid}_reverse.json`,
+    ];
+    raw = '';
+    for (const path of candidates) {
+      try {
+        raw = await readFile(path, 'utf8');
+        break;
+      } catch {
+        /* tenta o proximo caminho */
+      }
+    }
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    const digits = typeof parsed === 'string' ? parsed.replace(/\D/g, '') : '';
+    return digits.length >= 10 ? digits : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve o telefone por trás de um contato LID.
+ * Sem o estado do WAHA montado (ou sem mapping) devolve null e o chamador
+ * segue usando o LID como identificador do contato.
+ */
+export async function resolveLidToPhone(instance: string, lid: string): Promise<string | null> {
+  if (!lid) return null;
+  const key = `${instance}:${lid}`;
+  const cached = lidPhoneCache.get(key);
+  if (cached !== undefined) return cached;
+  const phone = await readLidMapping(instance, lid);
+  lidPhoneCache.set(key, phone);
+  return phone;
+}
+
+/** Monta a lista de JIDs candidatos para o envio (o primeiro é o preferido). */
+export function buildChatTargets(target: string, fallbacks: string[] = []): string[] {
+  const out: string[] = [];
+  const push = (raw: string | null | undefined): void => {
+    if (!raw) return;
+    const value = raw.trim();
+    if (!value) return;
+    if (value.includes('@')) {
+      const jid = normalizeChatJid(value);
+      if (jid && !out.includes(jid)) out.push(jid);
+      return;
+    }
+    const digits = sanitizePhone(value);
+    if (!digits) return;
+    const jid = `${digits}@c.us`;
+    if (!out.includes(jid)) out.push(jid);
+  };
+
+  push(target);
+  for (const fallback of fallbacks) push(fallback);
+  return out;
+}
+
+/**
+ * Envia texto pelo WhatsApp.
+ *
+ * O destino precisa ser o JID real do chat: um contato LID tem de ser
+ * respondido em `<lid>@lid` (ou no telefone, que o WAHA resolve de volta
+ * para o LID). Montar `<lid>@c.us` faz o gateway aceitar o envio e a
+ * mensagem nunca chegar.
+ *
+ * `fallbackTargets` só entra na fila quando o envio anterior falha de
+ * verdade (erro do gateway) — não duplica mensagem.
+ */
 export async function sendText(
   instanceName: string,
-  phone: string,
+  target: string,
   text: string,
+  fallbackTargets: string[] = [],
 ): Promise<boolean> {
-  const cleanPhone = sanitizePhone(phone);
-  if (!cleanPhone || !text.trim()) return false;
+  const candidates = buildChatTargets(target, fallbackTargets);
+  if (!candidates.length || !text.trim()) return false;
 
-  const res = await fetch(`${config.wahaApiUrl}/api/sendText`, {
-    method: 'POST',
-    headers: wahaHeaders(),
-    body: JSON.stringify({
-      session: instanceName,
-      chatId: `${cleanPhone}@c.us`,
-      text,
-    }),
-    signal: AbortSignal.timeout(6000),
-  }).catch(() => null);
-  return Boolean(res && res.ok);
+  for (const chatId of candidates) {
+    const res = await fetch(`${config.wahaApiUrl}/api/sendText`, {
+      method: 'POST',
+      headers: wahaHeaders(),
+      body: JSON.stringify({
+        session: instanceName,
+        chatId,
+        text,
+      }),
+      signal: AbortSignal.timeout(8000),
+    }).catch(() => null);
+
+    if (res && res.ok) {
+      console.info('[waha] mensagem enviada', { instance: instanceName, chatId, status: res.status });
+      return true;
+    }
+
+    console.warn('[waha] falha ao enviar mensagem', {
+      instance: instanceName,
+      chatId,
+      status: res?.status ?? null,
+      erro: res ? `HTTP ${res.status}` : 'sem resposta do gateway',
+    });
+  }
+
+  return false;
 }
 
 export interface DownloadedMedia {

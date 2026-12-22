@@ -12,6 +12,7 @@ import {
 } from './stockService.js';
 import {
   downloadMediaBase64,
+  resolveLidToPhone,
   sendText,
   type IncomingWhatsAppMessage,
 } from './whatsappGateway.js';
@@ -274,6 +275,25 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
   const store = storeRes.rows[0];
   if (!store.ai_enabled) return;
 
+  /**
+   * O WhatsApp endereça chats 1:1 por LID: o contato chega como `<lid>@lid` e o
+   * telefone some do payload. Resolvemos o telefone real pelo estado da sessão
+   * do WAHA para (a) manter a chave da conversa — histórico contínuo — e (b)
+   * ter um destino alternativo de envio. Sem o mapping, seguimos com o LID.
+   */
+  const lidDigits = msg.isLid ? msg.fromPhone : null;
+  const resolvedPhone = lidDigits ? await resolveLidToPhone(msg.instance, lidDigits) : null;
+  const contactKey = resolvedPhone ?? msg.fromPhone;
+  const sendTargets = [
+    msg.chatJid,
+    resolvedPhone ? `${resolvedPhone}@c.us` : '',
+    lidDigits ? `${lidDigits}@lid` : '',
+  ]
+    .filter((v): v is string => Boolean(v))
+    .filter((v, i, arr) => arr.indexOf(v) === i);
+  const primaryTarget = sendTargets[0] ?? contactKey;
+  const fallbackTargets = sendTargets.slice(1);
+
   const allowance = checkStoreMessageAllowance(store);
   if (!allowance.allowed) {
     const nextStatus =
@@ -312,7 +332,7 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
      DO UPDATE SET customer_name = COALESCE(EXCLUDED.customer_name, conversations.customer_name),
                    updated_at = NOW()
      RETURNING id, ai_paused, messages`,
-    [store.id, msg.fromPhone, msg.pushName],
+    [store.id, contactKey, msg.pushName],
   );
 
   const conv = convRes.rows[0];
@@ -430,7 +450,15 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
   if (safeText && !textEmbeddedInAudio) {
     userContentParts.push({ type: 'text', text: safeText });
   }
-  if (!userContentParts.length) return;
+  if (!userContentParts.length) {
+    // O cliente mandou mídia que não conseguimos abrir (sticker, vídeo ou
+    // documento sem URL). Antes o bot ficava em silêncio — o que o cliente
+    // lia como "não funciona". Agora pede o reenvio em texto.
+    const unreadableReply =
+      'Recebi sua mensagem, mas não consegui abrir o conteúdo aqui. Pode me escrever em texto? 😊';
+    await sendText(msg.instance, primaryTarget, unreadableReply, fallbackTargets);
+    return;
+  }
 
   const llmMessages: any[] = [
     { role: 'system', content: multimodalSystemPrompt },
@@ -464,7 +492,7 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
           [
             store.id,
             conv.id,
-            msg.fromPhone,
+            contactKey,
             usedModel.slice(0, 120),
             promptTokens,
             completionTokens,
@@ -586,7 +614,7 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
     [JSON.stringify(updatedHistory), conv.id],
   );
 
-  const sentOk = await sendText(msg.instance, msg.fromPhone, finalReply);
+  const sentOk = await sendText(msg.instance, primaryTarget, finalReply, fallbackTargets);
   if (sentOk) {
     // A cota acompanha o custo: cada rodada de LLM consumida (inclusive as
     // rodadas extras de ferramenta) conta como 1 mensagem. Antes contava só o
