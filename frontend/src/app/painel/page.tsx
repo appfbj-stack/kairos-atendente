@@ -170,6 +170,8 @@ export default function PainelPage() {
     feeAmount: '10',
     feeJson: '{"Campolim": 8, "Centro": 6}',
     feeDefault: '15',
+    agentInstructions: '',
+    welcomeMessage: '',
   });
   const [savingStore, setSavingStore] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
@@ -245,6 +247,8 @@ export default function PainelPage() {
       feeAmount: String(df.amount ?? 0),
       feeJson: JSON.stringify(df.fees ?? { Campolim: 8, Centro: 6 }, null, 2),
       feeDefault: String(df.default_amount ?? 15),
+      agentInstructions: s.agent_instructions || '',
+      welcomeMessage: s.welcome_message || '',
     });
   };
 
@@ -394,6 +398,8 @@ export default function PainelPage() {
         whatsappProvider: storeForm.whatsappProvider,
         pixProvider: storeForm.pixProvider,
         deliveryFee,
+        agentInstructions: storeForm.agentInstructions.trim(),
+        welcomeMessage: storeForm.welcomeMessage.trim(),
       };
       if (storeForm.pixApiKey.trim()) {
         payload.pixApiKey = storeForm.pixApiKey.trim();
@@ -1401,6 +1407,42 @@ export default function PainelPage() {
                   </div>
                 </div>
               )}
+            </div>
+
+            {/* Atendimento do bot (personalizacao do agente) */}
+            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+              <div>
+                <span className="text-xs font-bold">Atendimento do bot</span>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Voce mesmo configura o que a IA fala no primeiro contato e as regras que ela segue.
+                </p>
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">Mensagem do primeiro contato</label>
+                <textarea
+                  rows={4}
+                  value={storeForm.welcomeMessage}
+                  onChange={(e) => setStoreForm((f) => ({ ...f, welcomeMessage: e.target.value }))}
+                  placeholder={'Ex.: Ola! Eu sou o KAIROS da KAIRÓS TECNOLOGIA. Me conta o que voce procura que eu te mando o link certo.'}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                  E a mensagem que a IA manda quando o cliente chega pela primeira vez. Cole aqui o menu de links da sua empresa.
+                </p>
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">Instrucoes para a IA</label>
+                <textarea
+                  rows={4}
+                  value={storeForm.agentInstructions}
+                  onChange={(e) => setStoreForm((f) => ({ ...f, agentInstructions: e.target.value }))}
+                  placeholder={'Ex.: Pergunte o que a pessoa procura e mande so o link certo. Nao invente preco, prazo ou recurso.'}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                  Regras que a IA segue sempre: como perguntar, o que prometer, qual link mandar.
+                </p>
+              </div>
             </div>
 
             {/* Integrations */}

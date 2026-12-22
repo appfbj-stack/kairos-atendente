@@ -35,6 +35,8 @@ export interface Store {
   evolution_instance: string | null;
   ai_enabled: boolean;
   owner_phone: string;
+  agent_instructions?: string | null;
+  welcome_message?: string | null;
 }
 
 export interface Product {

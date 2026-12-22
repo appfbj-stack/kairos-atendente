@@ -66,6 +66,11 @@ ALTER TABLE stores ADD COLUMN IF NOT EXISTS is_unlimited BOOLEAN NOT NULL DEFAUL
 ALTER TABLE stores ADD COLUMN IF NOT EXISTS plan_status VARCHAR(20) NOT NULL DEFAULT 'active';
 ALTER TABLE stores ADD COLUMN IF NOT EXISTS plan_period_end TIMESTAMPTZ;
 ALTER TABLE stores ADD COLUMN IF NOT EXISTS limit_notified_at TIMESTAMPTZ;
+-- Personalizacao do agente pelo painel do lojista:
+--   agent_instructions -> regras extras injetadas no prompt (ex.: roteamento de links)
+--   welcome_message    -> mensagem do primeiro contato (ex.: menu de links da empresa)
+ALTER TABLE stores ADD COLUMN IF NOT EXISTS agent_instructions TEXT;
+ALTER TABLE stores ADD COLUMN IF NOT EXISTS welcome_message TEXT;
 
 CREATE TABLE IF NOT EXISTS store_feedbacks (
   id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),

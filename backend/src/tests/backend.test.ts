@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { clampIncomingText, estimateCostUsd, MAX_INCOMING_TEXT_CHARS, renderNichePrompt } from '../services/aiAgent.js';
+import { clampIncomingText, estimateCostUsd, MAX_INCOMING_TEXT_CHARS, renderNichePrompt, buildAgentCustomizationBlock } from '../services/aiAgent.js';
 import {
   checkStoreMessageAllowance,
   getAtendentePlansCatalog,
@@ -14,8 +14,11 @@ import { calculateDeliveryFee } from '../services/stockService.js';
 import { validateAndDecodeImageDataUrl } from '../routes/uploads.js';
 import {
   buildChatTargets,
+  buildSendImagePayload,
   buildWahaWebhookConfig,
   extractSessionName,
+  guessImageMimeType,
+  imageFilenameFromUrl,
   isSafePublicHttpUrl,
   jidServerOf,
   normalizeChatJid,
@@ -576,4 +579,55 @@ test('fail-fast de producao aceita segredos reais e recusa segredos fracos', () 
   assert.equal(isWeakEncryptionKey(undefined), true);
   assert.equal(isWeakEncryptionKey('abc123'), true);
   assert.equal(isWeakEncryptionKey('z'.repeat(64)), true, 'caractere repetido tem entropia baixa');
+});
+
+test('buildSendImagePayload monta o arquivo no formato do WAHA (BinaryFile + caption opcional)', () => {
+  const payload = buildSendImagePayload({
+    instance: 'loja_kairos_demo',
+    chatId: '118412583911520@lid',
+    mimetype: 'image/jpeg',
+    filename: 'tenis.jpg',
+    data: 'BASE64',
+    caption: 'Tênis Runner',
+  });
+  assert.equal(payload.session, 'loja_kairos_demo');
+  assert.equal(payload.chatId, '118412583911520@lid');
+  assert.equal(payload.file.mimetype, 'image/jpeg');
+  assert.equal(payload.file.filename, 'tenis.jpg');
+  assert.equal(payload.file.data, 'BASE64');
+  assert.equal(payload.caption, 'Tênis Runner');
+
+  const semCaption = buildSendImagePayload({
+    instance: 'x',
+    chatId: 'y@c.us',
+    mimetype: 'image/png',
+    filename: null,
+    data: 'B',
+    caption: '   ',
+  });
+  assert.equal(semCaption.caption, undefined);
+  assert.equal(semCaption.file.filename, undefined);
+});
+
+test('guessImageMimeType e imageFilenameFromUrl derivam mime e nome do upload', () => {
+  assert.equal(guessImageMimeType('https://x/api/uploads/loja_a.png'), 'image/png');
+  assert.equal(guessImageMimeType('https://x/api/uploads/loja_a.webp?x=1'), 'image/webp');
+  assert.equal(guessImageMimeType('https://x/api/uploads/loja_a.jpg'), 'image/jpeg');
+  assert.equal(guessImageMimeType(null), 'image/jpeg');
+  assert.equal(imageFilenameFromUrl('https://x/api/uploads/loja_a-1.png'), 'loja_a-1.png');
+  assert.equal(imageFilenameFromUrl(''), 'imagem.jpg');
+});
+
+test('buildAgentCustomizationBlock injeta saudação e instruções do lojista', () => {
+  const bloco = buildAgentCustomizationBlock({
+    welcomeMessage: 'Ola! Sou o KAIROS. Me conta o que voce procura.',
+    agentInstructions: 'Mande so o link certo.',
+  });
+  assert.match(bloco, /MENSAGEM DE BOAS-VINDAS DO LOJISTA/);
+  assert.match(bloco, /Me conta o que voce procura\./);
+  assert.match(bloco, /INSTRUÇÕES DO LOJISTA/);
+  assert.match(bloco, /Mande so o link certo\./);
+
+  assert.equal(buildAgentCustomizationBlock({}), '');
+  assert.equal(buildAgentCustomizationBlock({ welcomeMessage: '   ' }), '');
 });

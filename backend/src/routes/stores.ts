@@ -33,6 +33,10 @@ const updateStoreSchema = z.object({
   whatsappProvider: z.literal('waha').optional(),
   aiEnabled: z.boolean().optional(),
   ownerPhone: z.string().min(10).max(25).optional(),
+  /** Instruções extras do lojista (ex.: roteamento de links do menu). */
+  agentInstructions: z.string().max(4000).optional(),
+  /** Mensagem do primeiro contato (ex.: menu de links da empresa). */
+  welcomeMessage: z.string().max(2000).optional(),
 });
 
 /** URL do webhook de WhatsApp (o segredo vai em header, não na URL). */
@@ -57,7 +61,8 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
               instagram_url, delivery_fee, pix_provider,
               (pix_api_key_enc IS NOT NULL) AS pix_key_configured,
               whatsapp_provider, (webhook_secret_enc IS NOT NULL) AS webhook_secret_configured,
-              evolution_instance, ai_enabled, owner_phone, created_at, updated_at
+              evolution_instance, ai_enabled, owner_phone, agent_instructions, welcome_message,
+              created_at, updated_at
        FROM stores
        WHERE id = $1
          AND deleted_at IS NULL
@@ -99,6 +104,12 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
     if (d.whatsappProvider !== undefined) add('whatsapp_provider', d.whatsappProvider);
     if (d.aiEnabled !== undefined) add('ai_enabled', d.aiEnabled);
     if (d.ownerPhone !== undefined) add('owner_phone', sanitizePhone(d.ownerPhone));
+    if (d.agentInstructions !== undefined) {
+      add('agent_instructions', d.agentInstructions.trim() || null);
+    }
+    if (d.welcomeMessage !== undefined) {
+      add('welcome_message', d.welcomeMessage.trim() || null);
+    }
 
     if (!fields.length) {
       return reply.code(400).send({ error: 'empty_update', message: 'Nenhum campo para atualizar.' });
@@ -123,7 +134,8 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
                  instagram_url, delivery_fee, pix_provider,
                  (pix_api_key_enc IS NOT NULL) AS pix_key_configured,
                  whatsapp_provider, (webhook_secret_enc IS NOT NULL) AS webhook_secret_configured,
-                 evolution_instance, ai_enabled, owner_phone, updated_at`,
+                 evolution_instance, ai_enabled, owner_phone, agent_instructions, welcome_message,
+                 updated_at`,
       values,
     );
 

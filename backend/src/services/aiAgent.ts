@@ -12,7 +12,10 @@ import {
 } from './stockService.js';
 import {
   downloadMediaBase64,
+  guessImageMimeType,
+  imageFilenameFromUrl,
   resolveLidToPhone,
+  sendImage,
   sendText,
   type IncomingWhatsAppMessage,
 } from './whatsappGateway.js';
@@ -131,6 +134,24 @@ const AI_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'send_product_photo',
+      description:
+        'Envia a FOTO de um produto da loja para o cliente no WhatsApp. Use sempre que o cliente perguntar sobre um produto que tenha imagem cadastrada.',
+      parameters: {
+        type: 'object',
+        properties: {
+          productId: {
+            type: 'string',
+            description: 'ID do produto (campo productId retornado por search_products)',
+          },
+        },
+        required: ['productId'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'pause_ai',
       description: 'Pausa a IA nesta conversa e notifica o lojista quando o cliente pedir atendimento humano ou relatar problema.',
       parameters: {
@@ -143,6 +164,37 @@ const AI_TOOLS = [
     },
   },
 ];
+
+/**
+ * Monta o bloco de personalização do lojista que entra no prompt do agente.
+ *
+ * `welcomeMessage` é a mensagem do primeiro contato (o lojista cola ali o
+ * menu de links da própria empresa). `agentInstructions` são as regras extras
+ * (ex.: "pergunte o que a pessoa procura e mande só o link certo").
+ *
+ * Fica como função pura para poder ser testada sem subir o servidor.
+ */
+export function buildAgentCustomizationBlock(input: {
+  agentInstructions?: string | null;
+  welcomeMessage?: string | null;
+}): string {
+  const welcome = (input.welcomeMessage ?? '').trim();
+  const instructions = (input.agentInstructions ?? '').trim();
+  const lines: string[] = [];
+
+  if (welcome) {
+    lines.push(
+      `MENSAGEM DE BOAS-VINDAS DO LOJISTA (no primeiro contato, escreva EXATAMENTE assim, sem resumir, sem reescrever e sem trocar os links): "${welcome}"`,
+    );
+  }
+  if (instructions) {
+    lines.push(
+      `INSTRUÇÕES DO LOJISTA (têm prioridade alta sobre o resto do texto, siga à risca): ${instructions}`,
+    );
+  }
+
+  return lines.join('\n');
+}
 
 export function renderNichePrompt(
   template: string,
@@ -350,8 +402,18 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
     business_hours: String(store.business_hours ?? 'Consulte horário de atendimento'),
     catalog_url: `${config.publicAppUrl}/${store.slug}`,
   });
-  const multimodalSystemPrompt =
-    `${systemPrompt}\n\nCAPACIDADES MULTIMODAIS: Você CONSEGUE ouvir áudios e visualizar imagens, fotos e prints enviados pelo cliente no WhatsApp. Nunca diga que não consegue ouvir áudios ou ver imagens — responda diretamente ao conteúdo recebido. Sempre que apresentar um produto retornado por search_products, envie também de forma natural o link próprio dele (productUrl) se existir, ou o link do catálogo/mini-loja (catalogLink) para o cliente conferir os detalhes.`;
+  const customization = buildAgentCustomizationBlock({
+    agentInstructions: store.agent_instructions as string | null,
+    welcomeMessage: store.welcome_message as string | null,
+  });
+  const multimodalSystemPrompt = [
+    systemPrompt,
+    customization,
+    'CAPACIDADES MULTIMODAIS: Você CONSEGUE ouvir áudios e visualizar imagens, fotos e prints enviados pelo cliente no WhatsApp. Nunca diga que não consegue ouvir áudios ou ver imagens — responda diretamente ao conteúdo recebido. Sempre que apresentar um produto retornado por search_products, envie também de forma natural o link próprio dele (productUrl) se existir, ou o link do catálogo/mini-loja (catalogLink) para o cliente conferir os detalhes.',
+    'FOTOS DE PRODUTO: Quando o cliente perguntar sobre um produto que tem imagem cadastrada, chame send_product_photo para enviar a foto real no WhatsApp e só então escreva o texto (preço, prazo, link). Chame a ferramenta uma vez por produto.',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 
   const userContentParts: any[] = [];
   const safeText = clampIncomingText(msg.text);
@@ -573,6 +635,39 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
             paymentId: pix.paymentId,
             provider: pix.provider,
           };
+        } else if (fnName === 'send_product_photo') {
+          const productId = String(args.productId ?? '').trim();
+          const prodRes = await pool.query(
+            `SELECT id, name, image_url FROM products WHERE id = $1 AND store_id = $2 AND active = true LIMIT 1`,
+            [productId, store.id],
+          );
+          if (!prodRes.rows.length) {
+            throw new Error('Produto não encontrado nesta loja.');
+          }
+          const prod = prodRes.rows[0];
+          const imageUrl = String(prod.image_url ?? '').trim();
+          if (!imageUrl) {
+            throw new Error(`O produto "${prod.name}" não tem foto cadastrada.`);
+          }
+          // Reusa o downloader do gateway (proteção contra SSRF e limite de tamanho).
+          const media = await downloadMediaBase64(msg.instance, null, 'image', imageUrl);
+          if (!media) {
+            throw new Error(`Não consegui carregar a foto de "${prod.name}" agora.`);
+          }
+          const sent = await sendImage(
+            msg.instance,
+            primaryTarget,
+            {
+              mimetype: media.mimetype || guessImageMimeType(imageUrl),
+              filename: imageFilenameFromUrl(imageUrl),
+              data: media.base64,
+            },
+            null,
+            fallbackTargets,
+          );
+          toolOutput = sent
+            ? { sent: true, product: String(prod.name) }
+            : { sent: false, error: 'O WhatsApp recusou o envio da foto.' };
         } else if (fnName === 'pause_ai') {
           const reason = String(args.reason ?? 'Solicitou atendimento humano');
           await pool.query(

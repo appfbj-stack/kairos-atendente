@@ -584,6 +584,108 @@ export interface DownloadedMedia {
   mimetype: string;
 }
 
+/**
+ * Payload do `POST /api/sendImage` do WAHA.
+ *
+ * Formato conferido no build `devlikeapro/waha:noweb-2026.11.1` (NestJS):
+ * a rota existe e herda `FileRequest` — o campo `file` é um `BinaryFile`
+ * (`{ mimetype, filename?, data }` com `data` em base64) e aceita `caption`.
+ */
+export interface WahaImagePayload {
+  session: string;
+  chatId: string;
+  file: { mimetype: string; filename?: string; data: string };
+  caption?: string;
+}
+
+export function buildSendImagePayload(params: {
+  instance: string;
+  chatId: string;
+  mimetype: string;
+  filename?: string | null;
+  data: string;
+  caption?: string | null;
+}): WahaImagePayload {
+  const filename = (params.filename ?? '').trim();
+  const payload: WahaImagePayload = {
+    session: params.instance,
+    chatId: params.chatId,
+    file: {
+      mimetype: params.mimetype,
+      ...(filename ? { filename } : {}),
+      data: params.data,
+    },
+  };
+  const caption = (params.caption ?? '').trim();
+  if (caption) payload.caption = caption;
+  return payload;
+}
+
+/** MIME da imagem pela extensão da URL (uploads aceitam jpg/jpeg/png/webp). */
+export function guessImageMimeType(url: string | null | undefined): string {
+  const raw = String(url ?? '').split('?')[0].split('#')[0].toLowerCase();
+  if (raw.endsWith('.png')) return 'image/png';
+  if (raw.endsWith('.webp')) return 'image/webp';
+  if (raw.endsWith('.gif')) return 'image/gif';
+  return 'image/jpeg';
+}
+
+/** Nome do arquivo a partir da URL (o WAHA usa como nome do anexo). */
+export function imageFilenameFromUrl(url: string | null | undefined): string {
+  const raw = String(url ?? '').split('?')[0].split('#')[0];
+  const base = raw.split('/').filter(Boolean).pop() ?? 'imagem.jpg';
+  const clean = base.replace(/[^A-Za-z0-9._-]/g, '');
+  return clean || 'imagem.jpg';
+}
+
+/**
+ * Envia uma imagem pelo WhatsApp.
+ *
+ * Mesma política do `sendText`: o fallback só entra quando o envio anterior
+ * falhou de verdade (erro do gateway), então a foto não é enviada duas vezes.
+ */
+export async function sendImage(
+  instanceName: string,
+  target: string,
+  image: { mimetype: string; filename?: string | null; data: string },
+  caption: string | null = null,
+  fallbackTargets: string[] = [],
+): Promise<boolean> {
+  const candidates = buildChatTargets(target, fallbackTargets);
+  if (!candidates.length || !image.data) return false;
+
+  for (const chatId of candidates) {
+    const body = buildSendImagePayload({
+      instance: instanceName,
+      chatId,
+      mimetype: image.mimetype,
+      filename: image.filename,
+      data: image.data,
+      caption,
+    });
+    const res = await fetch(`${config.wahaApiUrl}/api/sendImage`, {
+      method: 'POST',
+      headers: wahaHeaders(),
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(20000),
+    }).catch(() => null);
+
+    if (res && res.ok) {
+      console.info('[waha] imagem enviada', { instance: instanceName, chatId, status: res.status });
+      return true;
+    }
+
+    console.warn('[waha] falha ao enviar imagem', {
+      instance: instanceName,
+      chatId,
+      status: res?.status ?? null,
+      erro: res ? `HTTP ${res.status}` : 'sem resposta do gateway',
+    });
+  }
+
+  return false;
+}
+
 function stripDataPrefix(raw: string, defaultMime: string): DownloadedMedia {
   const m = raw.trim().match(/^data:([^;]+)(?:;[^,]*)?;base64,(.+)$/s);
   if (m && m[1] && m[2]) {
