@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { clampIncomingText, estimateCostUsd, MAX_INCOMING_TEXT_CHARS, renderNichePrompt, buildAgentCustomizationBlock, shouldSendWelcomeMessage } from '../services/aiAgent.js';
+import { clampIncomingText, estimateCostUsd, isGreetingOnlyMessage, MAX_INCOMING_TEXT_CHARS, renderNichePrompt, buildAgentCustomizationBlock, shouldSendWelcomeMessage } from '../services/aiAgent.js';
 import {
   checkStoreMessageAllowance,
   getAtendentePlansCatalog,
@@ -752,4 +752,16 @@ test('extractSessionName, formatEvogoNumber e buildEvogoWebhookUrl funcionam par
   const parsed = new URL(url);
   assert.equal(parsed.searchParams.get('instance'), 'loja_kairos_demo');
   assert.equal(parsed.searchParams.get('secret'), 'segredo123');
+});
+
+test('isGreetingOnlyMessage identifica saudações puras sem bloquear dúvidas reais ou mídia', () => {
+  assert.equal(isGreetingOnlyMessage('Oi'), true);
+  assert.equal(isGreetingOnlyMessage('Olá!'), true);
+  assert.equal(isGreetingOnlyMessage('Bom dia, tudo bem?'), true);
+  assert.equal(isGreetingOnlyMessage('Boa tarde 😊'), true);
+  assert.equal(isGreetingOnlyMessage('teste'), true);
+  assert.equal(isGreetingOnlyMessage('Oi, quero criar um aplicativo'), false);
+  assert.equal(isGreetingOnlyMessage('quanto custa?'), false);
+  assert.equal(isGreetingOnlyMessage('Oi', true), false);
+  assert.equal(isGreetingOnlyMessage(null), false);
 });

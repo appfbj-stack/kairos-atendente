@@ -22,41 +22,63 @@ function readProvidedSecret(req: { headers: Record<string, unknown>; query: unkn
  * legado só é aceito enquanto `WEBHOOK_ALLOW_LEGACY_GLOBAL_SECRET` estiver
  * ligado — é a janela de migração das sessões WAHA já criadas.
  */
-export async function authorizeStoreWebhook(sessionName: string, provided: string): Promise<boolean> {
-  if (!provided) return false;
+export interface StoreWebhookAuthResult {
+  authorized: boolean;
+  activeProvider: WhatsAppProvider | null;
+}
+
+export async function resolveStoreWebhookAuth(
+  sessionName: string,
+  provided: string,
+): Promise<StoreWebhookAuthResult> {
+  if (!provided) return { authorized: false, activeProvider: null };
 
   const legacyAllowed =
     config.webhookAllowLegacyGlobalSecret &&
     Boolean(config.webhookSecret) &&
     timingSafeSecretMatch(provided, config.webhookSecret);
-  if (legacyAllowed) return true;
 
-  if (!sessionName) return false;
+  if (!sessionName) {
+    return { authorized: legacyAllowed, activeProvider: null };
+  }
 
   const res = await pool.query(
-    `SELECT webhook_secret_enc
+    `SELECT webhook_secret_enc, whatsapp_provider
      FROM stores
      WHERE evolution_instance = $1
        AND deleted_at IS NULL
      LIMIT 1`,
     [sessionName],
   );
-  if (!res.rows.length) return false;
+  if (!res.rows.length) {
+    return { authorized: legacyAllowed, activeProvider: null };
+  }
+
+  const activeProvider: WhatsAppProvider =
+    res.rows[0].whatsapp_provider === 'evogo' ? 'evogo' : 'waha';
+  if (legacyAllowed) {
+    return { authorized: true, activeProvider };
+  }
 
   const own = decryptSecret(res.rows[0].webhook_secret_enc as string | null);
-  if (!own) return false;
-  return timingSafeSecretMatch(provided, own);
+  if (!own) return { authorized: false, activeProvider: null };
+  return { authorized: timingSafeSecretMatch(provided, own), activeProvider };
+}
+
+export async function authorizeStoreWebhook(sessionName: string, provided: string): Promise<boolean> {
+  return (await resolveStoreWebhookAuth(sessionName, provided)).authorized;
 }
 
 export async function webhookRoutes(app: FastifyInstance): Promise<void> {
-  /** Webhook do WhatsApp (WAHA) — fail-closed e com segredo por loja. */
+  /** Webhook do WhatsApp (WAHA ou Evolution Go) — fail-closed e com segredo por loja. */
   app.post(
     '/api/webhooks/whatsapp',
     { config: { rateLimit: { max: 600, timeWindow: '1 minute' } } },
     async (req, reply) => {
       const provided = readProvidedSecret(req);
       const sessionName = extractSessionName(req.body, req.query);
-      if (!(await authorizeStoreWebhook(sessionName, provided))) {
+      const auth = await resolveStoreWebhookAuth(sessionName, provided);
+      if (!auth.authorized) {
         return reply.code(401).send({ error: 'unauthorized' });
       }
 
@@ -66,7 +88,18 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
       const parsed = parseIncomingWebhookDetailed(req.body, fallbackInstance);
 
       if (parsed.message) {
+        if (auth.activeProvider && parsed.message.provider !== auth.activeProvider) {
+          console.info('[webhook] mensagem descartada', {
+            motivo: 'provedor_inativo',
+            recebido: parsed.message.provider,
+            ativo: auth.activeProvider,
+            instance: parsed.message.instance,
+          });
+          return reply.send({ ok: true, queued: false, motivo: 'provedor_inativo' });
+        }
+
         console.info('[webhook] mensagem recebida', {
+          provider: parsed.message.provider,
           session: parsed.message.instance,
           chatJid: parsed.message.chatJid,
           isLid: parsed.message.isLid,

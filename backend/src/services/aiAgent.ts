@@ -166,6 +166,30 @@ const AI_TOOLS = [
   },
 ];
 
+const GREETING_PHRASE =
+  '(?:oi+|oie+|ola|opa|alo|bom dia|boa tarde|boa noite|e ai|eae|fala|salve|hello|hi|hey|tudo bem|tudo bom|td bem|td bom|como vai|blz|beleza|teste|testando)';
+const GREETING_ONLY_RE = new RegExp(`^${GREETING_PHRASE}(?:\\s+${GREETING_PHRASE}){0,2}$`);
+
+/**
+ * Detecta se a mensagem do cliente é apenas uma saudação curta (sem dúvida real nem mídia),
+ * evitando chamar a LLM logo após o envio da saudação verbatim do lojista.
+ */
+export function isGreetingOnlyMessage(
+  text: string | null | undefined,
+  hasMedia = false,
+): boolean {
+  if (hasMedia || !text) return false;
+  const normalized = text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normalized) return false;
+  return GREETING_ONLY_RE.test(normalized);
+}
+
 /**
  * A saudão do lojista só é enviada no PRIMEIRO contato da conversa.
  *
@@ -342,6 +366,14 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
   const store = storeRes.rows[0];
   if (!store.ai_enabled) return;
   const provider: WhatsAppProvider = store.whatsapp_provider === 'evogo' ? 'evogo' : 'waha';
+  if (msg.provider !== provider) {
+    console.info('[aiAgent] ignorando mensagem de provedor inativo', {
+      instance: msg.instance,
+      recebido: msg.provider,
+      ativo: provider,
+    });
+    return;
+  }
 
   /**
    * O WhatsApp endereça chats 1:1 por LID: o contato chega como `<lid>@lid` e o
@@ -410,6 +442,7 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
     ? (conv.messages as StoredMessage[]).slice(-MAX_CONTEXT_MESSAGES)
     : [];
 
+  const safeText = clampIncomingText(msg.text);
   // Saudação do lojista: enviada VERBATIM pelo backend (links intactos),
   // só no primeiro contato da conversa. A IA não reescreve o menu.
   const welcomeMessage = String(store.welcome_message ?? '').trim();
@@ -426,6 +459,23 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
       chatId: primaryTarget,
       sent: welcomeSent,
     });
+    const hasIncomingMedia = Boolean(msg.audioUrl || msg.imageUrl || msg.unreadableMedia);
+    if (welcomeSent && isGreetingOnlyMessage(safeText, hasIncomingMedia)) {
+      const nowIso = new Date().toISOString();
+      const initialHistory: StoredMessage[] = [
+        { role: 'user', content: safeText ?? 'Oi', at: nowIso },
+        { role: 'assistant', content: welcomeMessage, at: nowIso },
+      ];
+      await pool.query(
+        `UPDATE conversations SET messages = $1::jsonb, updated_at = NOW() WHERE id = $2`,
+        [JSON.stringify(initialHistory), conv.id],
+      );
+      console.info('[aiAgent] primeiro contato apenas saudação — encerrando após welcome verbatim', {
+        instance: msg.instance,
+        chatId: primaryTarget,
+      });
+      return;
+    }
   }
 
   const systemPrompt = renderNichePrompt(String(store.system_prompt), {
@@ -450,7 +500,6 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
     .join('\n\n');
 
   const userContentParts: any[] = [];
-  const safeText = clampIncomingText(msg.text);
   let textEmbeddedInAudio = false;
 
   if (msg.audioUrl) {
