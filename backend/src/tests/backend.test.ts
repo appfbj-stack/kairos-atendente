@@ -14,9 +14,12 @@ import { calculateDeliveryFee } from '../services/stockService.js';
 import { validateAndDecodeImageDataUrl } from '../routes/uploads.js';
 import {
   buildChatTargets,
+  buildEvogoTargets,
+  buildEvogoWebhookUrl,
   buildSendImagePayload,
   buildWahaWebhookConfig,
   extractSessionName,
+  formatEvogoNumber,
   guessImageMimeType,
   imageFilenameFromUrl,
   isSafePublicHttpUrl,
@@ -637,4 +640,116 @@ test('shouldSendWelcomeMessage só envia a saudação no primeiro contato', () =
   assert.equal(shouldSendWelcomeMessage({ welcomeMessage: 'Olá', historyLength: 1 }), false);
   assert.equal(shouldSendWelcomeMessage({ welcomeMessage: '   ', historyLength: 0 }), false);
   assert.equal(shouldSendWelcomeMessage({ historyLength: 0 }), false);
+});
+
+test('parseIncomingWebhookDetailed aceita texto, @lid+SenderAlt, imagem e áudio da Evolution Go', () => {
+  const txt = parseIncomingWebhookDetailed({
+    event: 'Message',
+    instanceName: 'loja_kairos_demo',
+    data: {
+      Info: {
+        ID: 'EVOGO-1',
+        Chat: '118412583911520@lid',
+        Sender: '118412583911520:2@lid',
+        SenderAlt: '5515992724313@s.whatsapp.net',
+        IsFromMe: false,
+        IsGroup: false,
+        PushName: 'Borges',
+      },
+      Message: {
+        conversation: 'Olá, quero testar a Evolution Go',
+      },
+    },
+  });
+  assert.equal(txt.reason, 'ok');
+  assert.ok(txt.message);
+  assert.equal(txt.message.provider, 'evogo');
+  assert.equal(txt.message.instance, 'loja_kairos_demo');
+  assert.equal(txt.message.fromPhone, '5515992724313');
+  assert.equal(txt.message.chatJid, '118412583911520@lid');
+  assert.equal(txt.message.isLid, true);
+  assert.equal(txt.message.pushName, 'Borges');
+  assert.equal(txt.message.text, 'Olá, quero testar a Evolution Go');
+
+  const img = parseIncomingWebhookDetailed({
+    event: 'Message',
+    instanceName: 'loja_kairos_demo',
+    data: {
+      Info: {
+        ID: 'EVOGO-2',
+        Chat: '5515999991111@s.whatsapp.net',
+        Sender: '5515999991111@s.whatsapp.net',
+        IsFromMe: false,
+        IsGroup: false,
+      },
+      Message: {
+        imageMessage: { mimetype: 'image/jpeg', caption: 'Tem esse?' },
+        base64: 'AAAA',
+      },
+    },
+  });
+  assert.equal(img.reason, 'ok');
+  assert.equal(img.message?.imageUrl, 'data:image/jpeg;base64,AAAA');
+  assert.equal(img.message?.text, 'Tem esse?');
+
+  const aud = parseIncomingWebhookDetailed({
+    event: 'Message',
+    instanceName: 'loja_kairos_demo',
+    data: {
+      Info: {
+        ID: 'EVOGO-3',
+        Chat: '5515999991111@s.whatsapp.net',
+        Sender: '5515999991111@s.whatsapp.net',
+        IsFromMe: false,
+        IsGroup: false,
+      },
+      Message: {
+        audioMessage: { mimetype: 'audio/ogg; codecs=opus' },
+        base64: 'BBBB',
+      },
+    },
+  });
+  assert.equal(aud.reason, 'ok');
+  assert.equal(aud.message?.audioUrl, 'data:audio/ogg;base64,BBBB');
+
+  const fromMe = parseIncomingWebhookDetailed({
+    event: 'Message',
+    instanceName: 'loja_kairos_demo',
+    data: {
+      Info: { ID: 'EVOGO-4', Chat: '5515999991111@s.whatsapp.net', IsFromMe: true, IsGroup: false },
+      Message: { conversation: 'eco' },
+    },
+  });
+  assert.equal(fromMe.message, null);
+  assert.equal(fromMe.reason, 'from_me');
+
+  const grp = parseIncomingWebhookDetailed({
+    event: 'Message',
+    instanceName: 'loja_kairos_demo',
+    data: {
+      Info: { ID: 'EVOGO-5', Chat: '1203630000@g.us', IsFromMe: false, IsGroup: true },
+      Message: { conversation: 'grupo' },
+    },
+  });
+  assert.equal(grp.message, null);
+  assert.equal(grp.reason, 'grupo_ou_status');
+});
+
+test('extractSessionName, formatEvogoNumber e buildEvogoWebhookUrl funcionam para Evolution Go', () => {
+  assert.equal(extractSessionName({ event: 'Message', instanceName: 'loja_kairos_demo' }), 'loja_kairos_demo');
+  assert.equal(formatEvogoNumber('5515992724313@c.us'), '5515992724313');
+  assert.equal(formatEvogoNumber('5515992724313:4@s.whatsapp.net'), '5515992724313@s.whatsapp.net');
+  assert.equal(formatEvogoNumber('118412583911520:2@lid'), '118412583911520@lid');
+  assert.deepEqual(
+    buildEvogoTargets('118412583911520:2@lid', ['5515992724313@c.us', '5515992724313']),
+    ['118412583911520@lid', '5515992724313'],
+  );
+  const url = buildEvogoWebhookUrl(
+    'https://atendente.kairostecnologia.cloud/api/webhooks/whatsapp',
+    'loja_kairos_demo',
+    'segredo123',
+  );
+  const parsed = new URL(url);
+  assert.equal(parsed.searchParams.get('instance'), 'loja_kairos_demo');
+  assert.equal(parsed.searchParams.get('secret'), 'segredo123');
 });

@@ -163,7 +163,7 @@ export default function PainelPage() {
     instagramUrl: '',
     ownerPhone: '',
     aiEnabled: true,
-    whatsappProvider: 'waha' as 'waha',
+    whatsappProvider: 'waha' as 'waha' | 'evogo',
     pixProvider: 'mock' as 'mock' | 'mercadopago' | 'asaas',
     pixApiKey: '',
     feeType: 'fixed' as 'fixed' | 'neighborhood',
@@ -240,7 +240,7 @@ export default function PainelPage() {
       instagramUrl: s.instagram_url || '',
       ownerPhone: s.owner_phone || '',
       aiEnabled: Boolean(s.ai_enabled),
-      whatsappProvider: 'waha',
+      whatsappProvider: s.whatsapp_provider === 'evogo' ? 'evogo' : 'waha',
       pixProvider: s.pix_provider || 'mock',
       pixApiKey: '',
       feeType: df.type === 'neighborhood' ? 'neighborhood' : 'fixed',
@@ -1449,14 +1449,21 @@ export default function PainelPage() {
             <div className="pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
                 <label className="block text-xs font-bold mb-1">Gateway WhatsApp</label>
-                <input
-                  type="text"
-                  value="WAHA (único gateway suportado)"
-                  readOnly
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 text-sm text-slate-500"
-                />
+                <select
+                  value={storeForm.whatsappProvider}
+                  onChange={(e) =>
+                    setStoreForm((f) => ({
+                      ...f,
+                      whatsappProvider: e.target.value as 'waha' | 'evogo',
+                    }))
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                >
+                  <option value="evogo">Evolution Go (WhatsApp nativo Go — recomendado)</option>
+                  <option value="waha">WAHA (backup)</option>
+                </select>
                 <p className="text-[11px] text-slate-500 mt-1">
-                  A conexão é feita na aba “Conectar WhatsApp”. O segredo do webhook é exclusivo da sua loja.
+                  Salve as configurações antes de gerar o QR Code na aba “Conectar WhatsApp”.
                 </p>
               </div>
               <div>

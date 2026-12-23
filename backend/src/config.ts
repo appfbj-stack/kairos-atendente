@@ -19,17 +19,18 @@ export const config = {
   openRouterModel: process.env.OPENROUTER_MODEL ?? 'google/gemini-2.5-flash-lite',
   openRouterFallbackModel: process.env.OPENROUTER_FALLBACK_MODEL ?? 'openai/gpt-4o-mini',
   /**
-   * Gateway WhatsApp único do produto: WAHA.
-   * Os providers uazapi/orkesio e Evolution API foram removidos do produto
-   * (uazapi foi desligado e a Evolution nunca teve instância criada).
+   * Gateways WhatsApp suportados: WAHA (padrão) e Evolution Go (`evogo`).
+   * Cada loja escolhe o próprio provedor em `stores.whatsapp_provider`.
    */
-  whatsappProvider: 'waha' as const,
+  whatsappProvider: (process.env.WHATSAPP_PROVIDER === 'evogo' ? 'evogo' : 'waha') as 'waha' | 'evogo',
   salesWhatsappPhone: (process.env.SALES_WHATSAPP_PHONE ?? '5515991522240').replace(/\D/g, ''),
   caktoWebhookSecret: process.env.CAKTO_WEBHOOK_SECRET ?? '',
   trialMessageLimit: Number(process.env.TRIAL_MESSAGE_LIMIT ?? 500),
   trialDays: Number(process.env.TRIAL_DAYS ?? 10),
   wahaApiUrl: (process.env.WAHA_API_URL ?? 'http://127.0.0.1:8083').replace(/\/+$/, ''),
   wahaApiKey: process.env.WAHA_API_KEY ?? '',
+  evogoApiUrl: (process.env.EVOGO_API_URL ?? 'https://evogo.kairostecnologia.cloud').replace(/\/+$/, ''),
+  evogoApiKey: process.env.EVOGO_API_KEY ?? '',
   /**
    * Estado das sessões do WAHA montado em somente-leitura no backend.
    * É de onde sai o mapeamento LID -> telefone dos contatos (o WhatsApp

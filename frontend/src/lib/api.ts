@@ -30,7 +30,7 @@ export interface Store {
   delivery_fee: DeliveryFeeConfig;
   pix_provider: 'mock' | 'mercadopago' | 'asaas';
   pix_key_configured?: boolean;
-  whatsapp_provider: 'waha';
+  whatsapp_provider: 'waha' | 'evogo';
   webhook_secret_configured?: boolean;
   evolution_instance: string | null;
   ai_enabled: boolean;
@@ -347,7 +347,7 @@ export const api = {
       apiRequest<{ store: Store }>('PUT', '/api/store', payload),
     generateQr: () =>
       apiRequest<{
-        provider: 'waha';
+        provider: 'waha' | 'evogo';
         instance: string;
         connected: boolean;
         status: string;
@@ -357,7 +357,7 @@ export const api = {
       }>('POST', '/api/store/whatsapp/qr'),
     whatsappStatus: () =>
       apiRequest<{
-        provider: 'waha';
+        provider: 'waha' | 'evogo';
         instance: string;
         connected: boolean;
         status: string;
@@ -365,7 +365,7 @@ export const api = {
       }>('GET', '/api/store/whatsapp/status'),
     webhook: () =>
       apiRequest<{
-        provider: 'waha';
+        provider: 'waha' | 'evogo';
         instance: string;
         webhookUrl: string;
         secret: string | null;
@@ -375,7 +375,7 @@ export const api = {
     rotateWebhookSecret: () =>
       apiRequest<{
         ok: boolean;
-        provider: 'waha';
+        provider: 'waha' | 'evogo';
         instance: string;
         webhookUrl: string;
         secret: string;

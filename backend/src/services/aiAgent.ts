@@ -18,6 +18,7 @@ import {
   sendImage,
   sendText,
   type IncomingWhatsAppMessage,
+  type WhatsAppProvider,
 } from './whatsappGateway.js';
 
 interface StoredMessage {
@@ -340,15 +341,16 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
 
   const store = storeRes.rows[0];
   if (!store.ai_enabled) return;
+  const provider: WhatsAppProvider = store.whatsapp_provider === 'evogo' ? 'evogo' : 'waha';
 
   /**
    * O WhatsApp endereça chats 1:1 por LID: o contato chega como `<lid>@lid` e o
-   * telefone some do payload. Resolvemos o telefone real pelo estado da sessão
-   * do WAHA para (a) manter a chave da conversa — histórico contínuo — e (b)
-   * ter um destino alternativo de envio. Sem o mapping, seguimos com o LID.
+   * telefone pode sumir do payload. No WAHA resolvemos pelo arquivo da sessão;
+   * na Evolution Go o próprio webhook já traz `SenderAlt`.
    */
   const lidDigits = msg.isLid ? msg.fromPhone : null;
-  const resolvedPhone = lidDigits ? await resolveLidToPhone(msg.instance, lidDigits) : null;
+  const resolvedPhone =
+    provider === 'waha' && lidDigits ? await resolveLidToPhone(msg.instance, lidDigits) : null;
   const contactKey = resolvedPhone ?? msg.fromPhone;
   const sendTargets = [
     msg.chatJid,
@@ -386,7 +388,7 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
             `Loja: *${store.name}*\n` +
             `Você utilizou *${store.messages_used_cycle ?? 0}/${store.monthly_message_limit ?? 0}* mensagens do seu plano atual e a IA foi pausada automaticamente para evitar gastos extras.\n\n` +
             `Para liberar na hora, renove ou faça upgrade no seu painel:\n${config.publicAppUrl}/painel`;
-      void sendText(msg.instance, String(store.owner_phone), alertText);
+      void sendText(msg.instance, String(store.owner_phone), alertText, [], provider);
     }
     return;
   }
@@ -417,6 +419,7 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
       primaryTarget,
       welcomeMessage,
       fallbackTargets,
+      provider,
     );
     console.info('[aiAgent] saudação de boas-vindas enviada', {
       instance: msg.instance,
@@ -459,7 +462,7 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
       msg.audioUrl,
     );
     console.info('[aiAgent] media audio', {
-      provider: 'waha',
+      provider,
       hasId: Boolean(audioId),
       downloaded: Boolean(audioMedia),
       mime: audioMedia?.mimetype ?? null,
@@ -506,7 +509,7 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
       msg.imageUrl,
     );
     console.info('[aiAgent] media image', {
-      provider: 'waha',
+      provider,
       hasId: Boolean(imageId),
       downloaded: Boolean(imgMedia),
       mime: imgMedia?.mimetype ?? null,
@@ -549,7 +552,7 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
     // lia como "não funciona". Agora pede o reenvio em texto.
     const unreadableReply =
       'Recebi sua mensagem, mas não consegui abrir o conteúdo aqui. Pode me escrever em texto? 😊';
-    await sendText(msg.instance, primaryTarget, unreadableReply, fallbackTargets);
+    await sendText(msg.instance, primaryTarget, unreadableReply, fallbackTargets, provider);
     return;
   }
 
@@ -695,6 +698,7 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
             },
             null,
             fallbackTargets,
+            provider,
           );
           toolOutput = sent
             ? { sent: true, product: String(prod.name) }
@@ -709,6 +713,8 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
             msg.instance,
             String(store.owner_phone),
             `⚠️ *Atendimento Humano Solicitado*\nLoja: ${store.name}\nCliente: ${msg.pushName ?? msg.fromPhone} (${msg.fromPhone})\nMotivo: ${reason}\nA IA foi pausada nessa conversa.`,
+            [],
+            provider,
           );
           toolOutput = { paused: true, reason };
         } else {
@@ -740,7 +746,7 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
     [JSON.stringify(updatedHistory), conv.id],
   );
 
-  const sentOk = await sendText(msg.instance, primaryTarget, finalReply, fallbackTargets);
+  const sentOk = await sendText(msg.instance, primaryTarget, finalReply, fallbackTargets, provider);
   if (sentOk) {
     // A cota acompanha o custo: cada rodada de LLM consumida (inclusive as
     // rodadas extras de ferramenta) conta como 1 mensagem. Antes contava só o

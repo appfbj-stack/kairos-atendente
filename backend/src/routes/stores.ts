@@ -5,9 +5,11 @@ import { pool } from '../db/pool.js';
 import { requireAuth } from '../middleware/auth.js';
 import { checkStoreMessageAllowance, getStoreImageLimit } from '../services/caktoService.js';
 import {
+  buildEvogoWebhookUrl,
   ensureSessionAndGetQr,
   getConnectionStatus,
-  updateWahaSessionWebhook,
+  updateSessionWebhook,
+  type WhatsAppProvider,
 } from '../services/whatsappGateway.js';
 import { decryptSecret, encryptSecret, generateWebhookSecret, sanitizePhone } from '../utils/crypto.js';
 import { cleanupUnusedStoreUpload, countAndPruneStoreUploads } from './uploads.js';
@@ -30,7 +32,7 @@ const updateStoreSchema = z.object({
     .optional(),
   pixProvider: z.enum(['mock', 'mercadopago', 'asaas']).optional(),
   pixApiKey: z.string().max(500).optional(),
-  whatsappProvider: z.literal('waha').optional(),
+  whatsappProvider: z.enum(['waha', 'evogo']).optional(),
   aiEnabled: z.boolean().optional(),
   ownerPhone: z.string().min(10).max(25).optional(),
   /** Instruções extras do lojista (ex.: roteamento de links do menu). */
@@ -146,7 +148,7 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ store: res.rows[0] });
   });
 
-  /** Gera QR Code para conectar o WhatsApp da loja (WAHA) */
+  /** Gera QR Code para conectar o WhatsApp da loja (WAHA ou Evolution Go) */
   app.post(
     '/api/store/whatsapp/qr',
     {
@@ -164,12 +166,20 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const row = res.rows[0];
+      const provider: WhatsAppProvider = row.whatsapp_provider === 'evogo' ? 'evogo' : 'waha';
       const instanceName = row.evolution_instance || `loja_${String(row.slug).replace(/-/g, '_')}`;
-      const secret = decryptSecret(row.webhook_secret_enc as string | null);
+      let secret = decryptSecret(row.webhook_secret_enc as string | null);
+      if (provider === 'evogo' && !secret) {
+        secret = generateWebhookSecret();
+        await pool.query(
+          `UPDATE stores SET webhook_secret_enc = $1, updated_at = NOW() WHERE id = $2`,
+          [encryptSecret(secret), req.auth!.storeId],
+        );
+      }
       const webhookUrl = buildWebhookUrl();
 
-      const qr = await ensureSessionAndGetQr(instanceName, webhookUrl, secret);
-      return reply.send({ provider: 'waha', instance: instanceName, ...qr });
+      const qr = await ensureSessionAndGetQr(instanceName, webhookUrl, secret, provider);
+      return reply.send({ provider, instance: instanceName, ...qr });
     },
   );
 
@@ -184,15 +194,16 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(404).send({ error: 'not_found', message: 'Loja não encontrada.' });
     }
     const row = res.rows[0];
+    const provider: WhatsAppProvider = row.whatsapp_provider === 'evogo' ? 'evogo' : 'waha';
     const instanceName = row.evolution_instance || `loja_${String(row.slug).replace(/-/g, '_')}`;
-    const status = await getConnectionStatus(instanceName);
-    return reply.send({ provider: 'waha', instance: instanceName, ...status });
+    const status = await getConnectionStatus(instanceName, provider);
+    return reply.send({ provider, instance: instanceName, ...status });
   });
 
   /** Segredo do webhook da loja + URL a configurar no gateway */
   app.get('/api/store/whatsapp/webhook', { preHandler: requireAuth }, async (req, reply) => {
     const res = await pool.query(
-      `SELECT slug, evolution_instance, webhook_secret_enc
+      `SELECT slug, evolution_instance, whatsapp_provider, webhook_secret_enc
        FROM stores WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
       [req.auth!.storeId],
     );
@@ -200,21 +211,25 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(404).send({ error: 'not_found', message: 'Loja não encontrada.' });
     }
     const row = res.rows[0];
+    const provider: WhatsAppProvider = row.whatsapp_provider === 'evogo' ? 'evogo' : 'waha';
     const instanceName = row.evolution_instance || `loja_${String(row.slug).replace(/-/g, '_')}`;
     const secret = decryptSecret(row.webhook_secret_enc as string | null);
+    const webhookUrl =
+      provider === 'evogo'
+        ? buildEvogoWebhookUrl(buildWebhookUrl(), instanceName, secret)
+        : buildWebhookUrl();
     return reply.send({
-      provider: 'waha',
+      provider,
       instance: instanceName,
-      webhookUrl: buildWebhookUrl(),
+      webhookUrl,
       secret: secret ?? null,
-      header: 'x-webhook-secret',
+      header: provider === 'evogo' ? 'query:secret' : 'x-webhook-secret',
       configured: Boolean(secret),
     });
   });
 
   /**
-   * Gera um novo segredo de webhook da loja e reaplica o webhook na sessão WAHA.
-   * O segredo viaja em header (`x-webhook-secret`), nunca na URL.
+   * Gera um novo segredo de webhook da loja e reaplica no gateway ativo (WAHA ou Evolution Go).
    */
   app.post(
     '/api/store/whatsapp/webhook/rotate',
@@ -224,13 +239,14 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
     },
     async (req, reply) => {
       const res = await pool.query(
-        `SELECT slug, evolution_instance FROM stores WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
+        `SELECT slug, evolution_instance, whatsapp_provider FROM stores WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
         [req.auth!.storeId],
       );
       if (!res.rows.length) {
         return reply.code(404).send({ error: 'not_found', message: 'Loja não encontrada.' });
       }
       const row = res.rows[0];
+      const provider: WhatsAppProvider = row.whatsapp_provider === 'evogo' ? 'evogo' : 'waha';
       const instanceName = row.evolution_instance || `loja_${String(row.slug).replace(/-/g, '_')}`;
       const secret = generateWebhookSecret();
 
@@ -239,14 +255,17 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
         [encryptSecret(secret), req.auth!.storeId],
       );
 
-      const applied = await updateWahaSessionWebhook(instanceName, buildWebhookUrl(), secret);
+      const applied = await updateSessionWebhook(instanceName, buildWebhookUrl(), secret, provider);
       return reply.send({
         ok: true,
-        provider: 'waha',
+        provider,
         instance: instanceName,
-        webhookUrl: buildWebhookUrl(),
+        webhookUrl:
+          provider === 'evogo'
+            ? buildEvogoWebhookUrl(buildWebhookUrl(), instanceName, secret)
+            : buildWebhookUrl(),
         secret,
-        header: 'x-webhook-secret',
+        header: provider === 'evogo' ? 'query:secret' : 'x-webhook-secret',
         appliedToGateway: applied,
       });
     },

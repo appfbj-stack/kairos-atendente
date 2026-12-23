@@ -63,9 +63,12 @@ services:
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?Defina OPENROUTER_API_KEY no .env}
       OPENROUTER_MODEL: ${OPENROUTER_MODEL:-google/gemini-2.5-flash-lite}
       OPENROUTER_FALLBACK_MODEL: ${OPENROUTER_FALLBACK_MODEL:-google/gemini-2.0-flash-001}
-      # WhatsApp Gateway (único provider: WAHA)
+      # Gateways WhatsApp suportados: waha (padrão) e evogo (Evolution Go isolada via HTTPS)
+      WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-waha}
       WAHA_API_URL: ${WAHA_API_URL:-http://waha:3000}
       WAHA_API_KEY: ${WAHA_API_KEY:-}
+      EVOGO_API_URL: ${EVOGO_API_URL:-https://evogo.kairostecnologia.cloud}
+      EVOGO_API_KEY: ${EVOGO_API_KEY:-}
       # Estado das sessões do WAHA (somente-leitura): fonte do mapeamento
       # LID -> telefone dos contatos, usado para responder no JID certo.
       WAHA_SESSIONS_DIR: /waha-sessions

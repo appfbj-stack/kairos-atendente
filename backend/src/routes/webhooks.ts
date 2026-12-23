@@ -4,7 +4,7 @@ import { pool, withTransaction } from '../db/pool.js';
 import { enqueueIncomingMessage } from '../services/aiAgent.js';
 import { parsePixWebhook, type PixProviderName } from '../services/pixProvider.js';
 import { decryptSecret, timingSafeSecretMatch } from '../utils/crypto.js';
-import { extractSessionName, parseIncomingWebhookDetailed, sendText } from '../services/whatsappGateway.js';
+import { extractSessionName, parseIncomingWebhookDetailed, sendText, type WhatsAppProvider } from '../services/whatsappGateway.js';
 
 /** Lê o segredo do header nativo (preferido) ou da query string (legado). */
 function readProvidedSecret(req: { headers: Record<string, unknown>; query: unknown }): string {
@@ -151,7 +151,7 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
            )
          RETURNING o.id, o.customer_phone, o.customer_name, o.total, o.items,
                    o.delivery_type, o.delivery_address,
-                   s.name AS store_name, s.owner_phone, s.evolution_instance, s.is_unlimited`,
+                   s.name AS store_name, s.owner_phone, s.evolution_instance, s.whatsapp_provider, s.is_unlimited`,
         [normalized.pixPaymentId, normalized.orderId],
       );
 
@@ -175,6 +175,7 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
     if (notifyData.updated) {
       const ord = notifyData.updated;
       const instance = String(ord.evolution_instance || 'default');
+      const provider: WhatsAppProvider = ord.whatsapp_provider === 'evogo' ? 'evogo' : 'waha';
       const itemsList = (Array.isArray(ord.items) ? ord.items : [])
         .map((it: any) => `• ${it.quantity}x ${it.name}${it.variation ? ` (${it.variation})` : ''}`)
         .join('\n');
@@ -199,8 +200,8 @@ export async function webhookRoutes(app: FastifyInstance): Promise<void> {
         `Entrega: ${ord.delivery_type === 'entrega' ? `Entrega (${ord.delivery_address ?? '-'})` : 'Retirada na loja'}`;
 
       void Promise.all([
-        sendText(instance, String(ord.customer_phone), customerMsg),
-        sendText(instance, String(ord.owner_phone), ownerMsg),
+        sendText(instance, String(ord.customer_phone), customerMsg, [], provider),
+        sendText(instance, String(ord.owner_phone), ownerMsg, [], provider),
       ]);
     }
 
