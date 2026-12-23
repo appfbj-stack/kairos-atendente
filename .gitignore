@@ -30,6 +30,7 @@ tmp/
 tmp_pack_*
 tmp_idx_*
 tmp_rev_*
+.tmp-deploy/
 
 # Testes e cobertura
 coverage/
