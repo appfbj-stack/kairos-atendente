@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { clampIncomingText, estimateCostUsd, MAX_INCOMING_TEXT_CHARS, renderNichePrompt, buildAgentCustomizationBlock } from '../services/aiAgent.js';
+import { clampIncomingText, estimateCostUsd, MAX_INCOMING_TEXT_CHARS, renderNichePrompt, buildAgentCustomizationBlock, shouldSendWelcomeMessage } from '../services/aiAgent.js';
 import {
   checkStoreMessageAllowance,
   getAtendentePlansCatalog,
@@ -630,4 +630,11 @@ test('buildAgentCustomizationBlock injeta saudação e instruções do lojista',
 
   assert.equal(buildAgentCustomizationBlock({}), '');
   assert.equal(buildAgentCustomizationBlock({ welcomeMessage: '   ' }), '');
+});
+
+test('shouldSendWelcomeMessage só envia a saudação no primeiro contato', () => {
+  assert.equal(shouldSendWelcomeMessage({ welcomeMessage: 'Olá', historyLength: 0 }), true);
+  assert.equal(shouldSendWelcomeMessage({ welcomeMessage: 'Olá', historyLength: 1 }), false);
+  assert.equal(shouldSendWelcomeMessage({ welcomeMessage: '   ', historyLength: 0 }), false);
+  assert.equal(shouldSendWelcomeMessage({ historyLength: 0 }), false);
 });

@@ -166,6 +166,20 @@ const AI_TOOLS = [
 ];
 
 /**
+ * A saudão do lojista só é enviada no PRIMEIRO contato da conversa.
+ *
+ * O texto vai verbatim (sem passar pela IA) para os links irem intactos —
+ * um modelo reescrevendo o menu quebra o endereço.
+ */
+export function shouldSendWelcomeMessage(input: {
+  welcomeMessage?: string | null;
+  historyLength: number;
+}): boolean {
+  const welcome = (input.welcomeMessage ?? '').trim();
+  return welcome.length > 0 && input.historyLength === 0;
+}
+
+/**
  * Monta o bloco de personalização do lojista que entra no prompt do agente.
  *
  * `welcomeMessage` é a mensagem do primeiro contato (o lojista cola ali o
@@ -184,7 +198,7 @@ export function buildAgentCustomizationBlock(input: {
 
   if (welcome) {
     lines.push(
-      `MENSAGEM DE BOAS-VINDAS DO LOJISTA (no primeiro contato, escreva EXATAMENTE assim, sem resumir, sem reescrever e sem trocar os links): "${welcome}"`,
+      `MENSAGEM DE BOAS-VINDAS DO LOJISTA: ela JÁ foi enviada ao cliente como mensagem separada, exatamente assim: "${welcome}". NÃO repita essa saudação, não se apresente de novo e não reescreva os links.`,
     );
   }
   if (instructions) {
@@ -393,6 +407,23 @@ export async function processCustomerTurn(msg: IncomingWhatsAppMessage): Promise
   const history: StoredMessage[] = Array.isArray(conv.messages)
     ? (conv.messages as StoredMessage[]).slice(-MAX_CONTEXT_MESSAGES)
     : [];
+
+  // Saudação do lojista: enviada VERBATIM pelo backend (links intactos),
+  // só no primeiro contato da conversa. A IA não reescreve o menu.
+  const welcomeMessage = String(store.welcome_message ?? '').trim();
+  if (shouldSendWelcomeMessage({ welcomeMessage, historyLength: history.length })) {
+    const welcomeSent = await sendText(
+      msg.instance,
+      primaryTarget,
+      welcomeMessage,
+      fallbackTargets,
+    );
+    console.info('[aiAgent] saudação de boas-vindas enviada', {
+      instance: msg.instance,
+      chatId: primaryTarget,
+      sent: welcomeSent,
+    });
+  }
 
   const systemPrompt = renderNichePrompt(String(store.system_prompt), {
     store_name: String(store.name),
