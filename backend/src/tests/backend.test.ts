@@ -623,7 +623,7 @@ test('buildAgentCustomizationBlock injeta saudação e instruções do lojista',
     welcomeMessage: 'Ola! Sou o KAIROS. Me conta o que voce procura.',
     agentInstructions: 'Mande so o link certo.',
   });
-  assert.match(bloco, /MENSAGEM DE BOAS-VINDAS DO LOJISTA/);
+  assert.match(bloco, /APRESENTAÇÃO JÁ FEITA/);
   assert.match(bloco, /Me conta o que voce procura\./);
   assert.match(bloco, /INSTRUÇÕES DO LOJISTA/);
   assert.match(bloco, /Mande so o link certo\./);

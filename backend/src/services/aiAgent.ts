@@ -198,7 +198,7 @@ export function buildAgentCustomizationBlock(input: {
 
   if (welcome) {
     lines.push(
-      `MENSAGEM DE BOAS-VINDAS DO LOJISTA: ela JÁ foi enviada ao cliente como mensagem separada, exatamente assim: "${welcome}". NÃO repita essa saudação, não se apresente de novo e não reescreva os links.`,
+      `APRESENTAÇÃO JÁ FEITA: o cliente já recebeu a mensagem de boas-vindas do lojista como mensagem separada, exatamente assim: "${welcome}". Na sua resposta NÃO se apresente, NÃO se cumprimente de novo, NÃO repita essa saudação e NÃO repita o menu de links. Responda só ao que o cliente perguntou.`,
     );
   }
   if (instructions) {
