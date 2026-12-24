@@ -49,8 +49,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      waha:
-        condition: service_started
     environment:
       NODE_ENV: production
       PORT: 3251
@@ -63,8 +61,8 @@ services:
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?Defina OPENROUTER_API_KEY no .env}
       OPENROUTER_MODEL: ${OPENROUTER_MODEL:-google/gemini-2.5-flash-lite}
       OPENROUTER_FALLBACK_MODEL: ${OPENROUTER_FALLBACK_MODEL:-google/gemini-2.0-flash-001}
-      # Gateways WhatsApp suportados: waha (padrão) e evogo (Evolution Go isolada via HTTPS)
-      WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-waha}
+      # Gateways WhatsApp suportados: evogo (Evolution Go isolada via HTTPS, padrão) e waha (legado)
+      WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-evogo}
       WAHA_API_URL: ${WAHA_API_URL:-http://waha:3000}
       WAHA_API_KEY: ${WAHA_API_KEY:-}
       EVOGO_API_URL: ${EVOGO_API_URL:-https://evogo.kairostecnologia.cloud}
@@ -121,6 +119,7 @@ services:
   # WAHA (WhatsApp HTTP API) - NOWEB, multi-sessao, isolada no stack
   # A chave do container precisa ser o HASH (sha512:<hash>); o backend usa a chave plana.
   waha:
+    profiles: ["legacy-waha"]
     image: devlikeapro/waha:noweb-2026.11.1
     container_name: kairos-vendedor-waha
     restart: unless-stopped

@@ -16,9 +16,28 @@ import { uploadRoutes } from './routes/uploads.js';
 import { webhookRoutes } from './routes/webhooks.js';
 import { collectProductionSecretProblems } from './utils/secretPolicy.js';
 
+export function redactSensitiveUrl(rawUrl: string): string {
+  return rawUrl.replace(/([?&](?:secret|token|apikey|api_key|key)=)[^&]+/gi, '$1[REDACTED]');
+}
+
 export async function buildServer() {
   const app = Fastify({
-    logger: config.nodeEnv !== 'test',
+    logger:
+      config.nodeEnv !== 'test'
+        ? {
+            serializers: {
+              req(request) {
+                return {
+                  method: request.method,
+                  url: typeof request.url === 'string' ? redactSensitiveUrl(request.url) : request.url,
+                  host: request.headers?.host,
+                  remoteAddress: request.ip,
+                  remotePort: request.socket?.remotePort,
+                };
+              },
+            },
+          }
+        : false,
     bodyLimit: 5 * 1024 * 1024,
     trustProxy: true,
   });

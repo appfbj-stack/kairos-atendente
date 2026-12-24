@@ -57,7 +57,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
              webhook_secret_enc,
              plan_slug, monthly_message_limit, messages_used_cycle, is_unlimited, plan_status, plan_period_end
            )
-           VALUES ($1, $2, $3, $4, $5, 'waha', $6, 'trial', $7, 0, FALSE, 'active', NOW() + make_interval(days => $8))
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'trial', $8, 0, FALSE, 'active', NOW() + make_interval(days => $9))
            RETURNING id, slug, name, niche, primary_color, ai_enabled, owner_phone, evolution_instance,
                      whatsapp_provider, plan_slug, monthly_message_limit, plan_period_end`,
           [
@@ -66,6 +66,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
             data.niche,
             sanitizePhone(data.ownerPhone),
             instanceName,
+            config.whatsappProvider,
             encryptSecret(webhookSecret),
             config.trialMessageLimit,
             Math.max(1, config.trialDays),
